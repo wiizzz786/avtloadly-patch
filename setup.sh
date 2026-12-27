@@ -14,6 +14,7 @@ set -eu
 
 EXPOSE_ANI=true
 NATIVE_MAC=false
+FORCE_BUILD=false
 DATA_DIR=""
 WEB_PORT="${ATVLOADLY_PORT:-5533}"
 ANI_PORT="${ANISETTE_HOST_PORT:-6969}"
@@ -28,6 +29,10 @@ while [ $# -gt 0 ]; do
       ;;
     --private-anisette)
       EXPOSE_ANI=false
+      shift
+      ;;
+    --build)
+      FORCE_BUILD=true
       shift
       ;;
     --native-mac)
@@ -67,6 +72,7 @@ URLs to use.
 
 Options:
   --private-anisette      Keep Anisette bound to container loopback only (do not expose :6969 on LAN).
+  --build                 Build Docker image locally from source instead of pulling prebuilt GHCR image.
   --platform <os>         Force platform: linux | openwrt | macos (auto-detected).
   --data-dir <path>       Reuse an existing atvloadly data directory (default: ./data).
   --port <port>           Host port for atvloadly web UI (default: 5533).
@@ -241,8 +247,18 @@ esac
 } > .env
 
 echo "==> Platform: ${PLATFORM} (${COMPOSE_FILE})"
-echo "==> Building & starting atvloadly + local Appleseum Anisette v3 server..."
-${COMPOSE} -f "${COMPOSE_FILE}" up -d --build --remove-orphans --force-recreate
+if [ "${FORCE_BUILD}" = "true" ]; then
+  echo "==> Building & starting atvloadly + local Appleseum Anisette v3 server from source..."
+  ${COMPOSE} -f "${COMPOSE_FILE}" up -d --build --remove-orphans --force-recreate
+else
+  echo "==> Pulling prebuilt multi-arch image (falling back to local build if unavailable)..."
+  if ${COMPOSE} -f "${COMPOSE_FILE}" pull atvloadly; then
+    ${COMPOSE} -f "${COMPOSE_FILE}" up -d --no-build --remove-orphans --force-recreate
+  else
+    echo "==> Prebuilt image unavailable — building locally from source..."
+    ${COMPOSE} -f "${COMPOSE_FILE}" up -d --build --remove-orphans --force-recreate
+  fi
+fi
 
 if [ "${CLEAR_OLD_ANISETTE}" = "true" ]; then
   echo "==> Clearing old cached Anisette state..."

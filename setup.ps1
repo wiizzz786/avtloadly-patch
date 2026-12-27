@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Windows setup script for atvloadly-appleseum-patch (Docker Desktop or native Windows build).
   Automatically starts atvloadly (:5533) AND the local self-hosted Appleseum Anisette v3 server (:6969).
@@ -11,6 +11,7 @@
 #>
 param(
     [switch]$PrivateAnisette,
+    [switch]$Build,
     [switch]$NativeBuild,
     [string]$DataDir = "./data",
     [int]$Port = 5533,
@@ -95,8 +96,23 @@ $expose = if ($PrivateAnisette) { "false" } else { "true" }
 
 Push-Location $PSScriptRoot
 try {
-    Write-Host "==> Building & starting atvloadly + local Appleseum Anisette v3 server..."
-    docker compose -f $composeFile up -d --build --remove-orphans --force-recreate
+    if ($Build) {
+        Write-Host "==> Building & starting atvloadly + local Appleseum Anisette v3 server from source..."
+        docker compose -f $composeFile up -d --build --remove-orphans --force-recreate
+    } else {
+        Write-Host "==> Pulling prebuilt multi-arch image (falling back to local build if unavailable)..."
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        docker compose -f $composeFile pull atvloadly
+        $pullOk = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = $prevPref
+        if ($pullOk) {
+            docker compose -f $composeFile up -d --no-build --remove-orphans --force-recreate
+        } else {
+            Write-Host "==> Prebuilt image unavailable — building locally from source..."
+            docker compose -f $composeFile up -d --build --remove-orphans --force-recreate
+        }
+    }
 
     if ($ResetAnisette) {
         Write-Host "==> Clearing old cached Anisette state..."

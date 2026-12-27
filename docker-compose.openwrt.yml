@@ -6,6 +6,7 @@
 services:
   atvloadly:
     container_name: atvloadly
+    image: ${ATVLOADLY_IMAGE:-ghcr.io/wiizzz786/avtloadly-patch:latest}
     build: .
     network_mode: host
     security_opt:
@@ -31,6 +32,7 @@ services:
     container_name: appleseum-anisette
     profiles:
       - standalone-anisette
+    image: ${ANISETTE_IMAGE:-ghcr.io/wiizzz786/avtloadly-patch/anisette:latest}
     build:
       context: .
       dockerfile: Dockerfile.anisette

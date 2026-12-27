@@ -8,9 +8,10 @@ Supports **Linux**, **OpenWrt**, **macOS**, and **Windows** (`amd64` / `arm64`).
 
 ## Out-of-the-Box Behavior
 
-When you clone this repo and start the container (`./setup.sh`, `.\setup.ps1`, or `docker compose up -d --build`):
+When you clone this repo and start the container (`./setup.sh`, `.\setup.ps1`, or `docker compose up -d`):
+- **Prebuilt multi-arch Docker images (`linux/amd64` + `linux/arm64`)** are published automatically to GHCR (`ghcr.io/wiizzz786/avtloadly-patch:latest`), so setup takes ~5 seconds with automatic fallback to local source builds (`--build` / `-Build` to force building locally)
 - **`atvloadly`** starts on port **`5533`** (`http://<your-ip>:5533`)
-- **Your local self-hosted Anisette v3 server** auto-starts on port **`6969`** (`http://<your-ip>:6969`) — automatically wired into `atvloadly` (`http://127.0.0.1:6969`) and ready to use in SideStore, iloader, or other apps on your network
+- **Your local self-hosted Anisette v3 server** auto-starts on port **`6969`** (`http://<your-ip>:6969`) — automatically wired into `atvloadly` (`http://127.0.0.1:6969`), dynamically capturing Apple's live `X-Apple-I-MD-RINFO` during provisioning, and ready to use in SideStore, iloader, or other apps on your network
 - Startup logs immediately print the exact URLs to use:
   ```text
   ==================================================================
@@ -50,7 +51,7 @@ When you clone this repo and start the container (`./setup.sh`, `.\setup.ps1`, o
    cd avtloadly-patch
    ./setup.sh
    ```
-   *(Or `docker compose up -d --build` directly — run `docker logs atvloadly` to see your URLs.)*
+   *(Or `docker compose up -d` directly to pull the prebuilt image, or `docker compose up -d --build` to compile locally — run `docker logs atvloadly` to see your URLs.)*
 3. Open **`http://<your-server-ip>:5533`** and sign in — wait **5–15 seconds** after clicking Login while the wrapper silently retries any initial `-29004` rejections until 2FA appears.
 
 ---
@@ -117,11 +118,11 @@ Builds `dist-windows\appleseum-anisette.exe`, `dist-windows\plumesign.exe`, and 
 
 ## Standalone Anisette-Only Container (Optional)
 
-If you ONLY want the pure-Go Appleseum Anisette v3 server without `atvloadly`:
+If you ONLY want the pure-Go Appleseum Anisette v3 server without `atvloadly` (also published at `ghcr.io/wiizzz786/avtloadly-patch/anisette:latest`):
 ```sh
-docker compose --profile standalone-anisette up -d --build appleseum-anisette
+docker compose --profile standalone-anisette up -d appleseum-anisette
 ```
-Your Anisette v3 URL will be live at **`http://<your-ip>:6969`**.
+*(Add `--build` to compile locally.)* Your Anisette v3 URL will be live at **`http://<your-ip>:6969`**.
 
 ---
 
@@ -172,7 +173,7 @@ cd PlumeImpactor && cargo build -p plumesign --release
 
 ## Troubleshooting
 
-- **First build time:** ~3–5 min on x86_64, ~12–15 min on a Raspberry Pi 5 (nothing is installed on your host in Docker mode).
+- **First build time (only if building locally with `--build`):** ~3–5 min on x86_64, ~12–15 min on a Raspberry Pi 5; pulling the prebuilt GHCR image takes ~5 seconds (nothing is installed on your host in Docker mode).
 - **See your startup URLs again:** `docker logs atvloadly | head -n 15`
 - **Check Appleseum ADI & retry logs:** `docker exec atvloadly tail -n 30 /data/appleseum-adi.log`
 - **Check container health:** `docker ps --filter name=atvloadly` (checks both `atvloadly` and `appleseum-anisette` `/health`)

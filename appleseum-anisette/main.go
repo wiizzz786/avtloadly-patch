@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,6 +32,8 @@ const (
 	defaultRinfo      = "50660608"
 	gsaUpstreamURL    = "https://gsa.apple.com/grandslam/GsService2"
 	clientTTL         = 5 * time.Minute
+	envelopeMagic     = "APSM"
+	envelopeVersion   = 1
 )
 
 type cachedClient struct {
@@ -40,7 +44,105 @@ type cachedClient struct {
 var (
 	gsaMu      sync.Mutex
 	gsaClients = map[string]*cachedClient{}
+
+	rinfoMu        sync.RWMutex
+	lastKnownRinfo string
 )
+
+func parseRinfoString(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	if err != nil || v == 0 {
+		return ""
+	}
+	return strconv.FormatUint(v, 10)
+}
+
+func parseRinfoJSON(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var asStr string
+	if err := json.Unmarshal(trimmed, &asStr); err == nil {
+		return parseRinfoString(asStr)
+	}
+	var asNum json.Number
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&asNum); err == nil {
+		return parseRinfoString(asNum.String())
+	}
+	return ""
+}
+
+func recordObservedRinfo(rinfo string) {
+	clean := parseRinfoString(rinfo)
+	if clean == "" {
+		return
+	}
+	rinfoMu.Lock()
+	prev := lastKnownRinfo
+	lastKnownRinfo = clean
+	rinfoMu.Unlock()
+	if prev != clean {
+		log.Printf("appleseum-adi: captured live X-Apple-I-MD-RINFO=%s", clean)
+	}
+}
+
+func resolveRinfo(embedded string) string {
+	if override := parseRinfoString(os.Getenv("ANISETTE_RINFO")); override != "" {
+		return override
+	}
+	if clean := parseRinfoString(embedded); clean != "" {
+		return clean
+	}
+	rinfoMu.RLock()
+	observed := lastKnownRinfo
+	rinfoMu.RUnlock()
+	if observed != "" {
+		return observed
+	}
+	return defaultRinfo
+}
+
+// wrapAdiPB stores a captured rinfo alongside the raw adi.Idms blob using a
+// compact self-describing envelope: "APSM" | version(1) | rinfoLen(u16 BE) | rinfo | raw.
+// If rinfo is empty, returns the raw adiPB unchanged for full compatibility.
+func wrapAdiPB(adiPB []byte, rinfo string) []byte {
+	clean := parseRinfoString(rinfo)
+	if clean == "" || len(clean) > 64 {
+		return adiPB
+	}
+	out := make([]byte, 0, len(envelopeMagic)+1+2+len(clean)+len(adiPB))
+	out = append(out, envelopeMagic...)
+	out = append(out, envelopeVersion)
+	var lenBuf [2]byte
+	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(clean)))
+	out = append(out, lenBuf[:]...)
+	out = append(out, clean...)
+	out = append(out, adiPB...)
+	return out
+}
+
+// unwrapAdiPB extracts an embedded rinfo (if present) and the underlying adi.Idms bytes.
+// Raw un-enveloped adi.Idms blobs are returned as-is with embeddedRinfo == "".
+func unwrapAdiPB(raw []byte) (embeddedRinfo string, adiPB []byte) {
+	const headerLen = len(envelopeMagic) + 1 + 2
+	if len(raw) > headerLen && string(raw[:len(envelopeMagic)]) == envelopeMagic && raw[len(envelopeMagic)] == envelopeVersion {
+		rLen := int(binary.BigEndian.Uint16(raw[len(envelopeMagic)+1 : headerLen]))
+		if rLen > 0 && headerLen+rLen < len(raw) {
+			candidate := parseRinfoString(string(raw[headerLen : headerLen+rLen]))
+			if candidate != "" {
+				return candidate, raw[headerLen+rLen:]
+			}
+		}
+	}
+	return "", raw
+}
 
 func gsaClientFor(devID string) *http.Client {
 	if devID == "" {
@@ -113,7 +215,8 @@ func handleGetHeaders(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"result": "GetHeadersError", "message": "invalid adi_pb base64: " + err.Error()})
 		return
 	}
-	idms, err := adi.ParseIdms(raw)
+	embeddedRinfo, innerAdiPB := unwrapAdiPB(raw)
+	idms, err := adi.ParseIdms(innerAdiPB)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]string{"result": "GetHeadersError", "message": "not provisioned for this server (-45061): " + err.Error()})
 		return
@@ -127,7 +230,7 @@ func handleGetHeaders(w http.ResponseWriter, r *http.Request) {
 		"result":             "Headers",
 		"X-Apple-I-MD-M":     base64.StdEncoding.EncodeToString(mid),
 		"X-Apple-I-MD":       base64.StdEncoding.EncodeToString(otp),
-		"X-Apple-I-MD-RINFO": envOr("ANISETTE_RINFO", defaultRinfo),
+		"X-Apple-I-MD-RINFO": resolveRinfo(embeddedRinfo),
 	})
 }
 
@@ -199,8 +302,9 @@ func handleProvisioningWS(ws *websocket.Conn) {
 		return
 	}
 	var endMsg struct {
-		Ptm string `json:"ptm"`
-		Tk  string `json:"tk"`
+		Ptm   string          `json:"ptm"`
+		Tk    string          `json:"tk"`
+		Rinfo json.RawMessage `json:"rinfo"`
 	}
 	if err := recvWS(ws, &endMsg); err != nil {
 		return
@@ -228,13 +332,19 @@ func handleProvisioningWS(ws *websocket.Conn) {
 		return
 	}
 
+	capturedRinfo := parseRinfoJSON(endMsg.Rinfo)
+	if capturedRinfo != "" {
+		recordObservedRinfo(capturedRinfo)
+	}
+	payload := wrapAdiPB(adiPB, capturedRinfo)
+
 	if err := sendWS(ws, map[string]string{
 		"result": "ProvisioningSuccess",
-		"adi_pb": base64.StdEncoding.EncodeToString(adiPB),
+		"adi_pb": base64.StdEncoding.EncodeToString(payload),
 	}); err != nil {
 		return
 	}
-	log.Printf("appleseum-adi: provisioned (%d bytes)", len(adiPB))
+	log.Printf("appleseum-adi: provisioned (%d bytes, rinfo=%s)", len(payload), resolveRinfo(capturedRinfo))
 }
 
 func readDecodedBody(resp *http.Response) ([]byte, error) {
@@ -251,6 +361,22 @@ func readDecodedBody(resp *http.Response) ([]byte, error) {
 		r = brotli.NewReader(resp.Body)
 	}
 	return io.ReadAll(io.LimitReader(r, 2<<20))
+}
+
+func captureRinfoFromGSAResponse(respHeaders http.Header, body []byte) {
+	if h := respHeaders.Get("X-Apple-I-MD-RINFO"); h != "" {
+		recordObservedRinfo(h)
+		return
+	}
+	var out map[string]any
+	if _, err := plist.Unmarshal(body, &out); err != nil {
+		return
+	}
+	if respMap, ok := out["Response"].(map[string]any); ok {
+		if v, exists := respMap["X-Apple-I-MD-RINFO"]; exists && v != nil {
+			recordObservedRinfo(fmt.Sprint(v))
+		}
+	}
 }
 
 func forwardGSA(ctx context.Context, rawBody []byte, inHeaders http.Header) (int, []byte, error) {
@@ -329,6 +455,7 @@ func forwardGSA(ctx context.Context, rawBody []byte, inHeaders http.Header) (int
 	if err != nil {
 		return 0, nil, err
 	}
+	captureRinfoFromGSAResponse(resp.Header, body)
 	log.Printf("appleseum-gsa: op=%s status=%d bytes=%d", op, resp.StatusCode, len(body))
 	return resp.StatusCode, body, nil
 }
@@ -354,6 +481,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "ok",
 		"engine": "appleseum-adi-v3",
+		"rinfo":  resolveRinfo(""),
 	})
 }
 

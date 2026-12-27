@@ -29,6 +29,7 @@ def patch(rel_path: str, replacements: list[tuple[str, str]]) -> None:
 
 
 # 1. remote_anisette_v3.rs: always force MacBookPro17,1 / Mac OS X 27.2.1 / Darwin 27.2.0
+#    and forward Apple's dynamic X-Apple-I-MD-RINFO from midFinishProvisioning over WS.
 patch("3rdparty/omnisette/src/remote_anisette_v3.rs", [
     (
 '''fn provisioning_identity(info: AnisetteClientInfo) -> AnisetteClientInfo {
@@ -44,6 +45,58 @@ patch("3rdparty/omnisette/src/remote_anisette_v3.rs", [
         "[v4] Anisette server advertises {}; forcing {}",
         info.client_info, MAC_OS_X_CLIENT_INFO
     );'''
+    ),
+    (
+'''fn parse_finish_provisioning_response(
+    http_status: reqwest::StatusCode,
+    body: &str,
+) -> Result<(String, String), AnisetteError> {''',
+'''fn parse_finish_provisioning_rinfo(body: &str) -> Option<String> {
+    let val = plist::Value::from_reader(Cursor::new(body.as_bytes())).ok()?;
+    let resp = val.as_dictionary()?.get("Response")?.as_dictionary()?;
+    match resp.get("X-Apple-I-MD-RINFO") {
+        Some(plist::Value::Integer(n)) => n
+            .as_unsigned()
+            .map(|u| u.to_string())
+            .or_else(|| n.as_signed().map(|s| s.to_string())),
+        Some(plist::Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn parse_finish_provisioning_response(
+    http_status: reqwest::StatusCode,
+    body: &str,
+) -> Result<(String, String), AnisetteError> {'''
+    ),
+    (
+'''                        let (ptm, tk) = parse_finish_provisioning_response(http_status, &text)?;
+
+                        debug!("GiveEndProvisioningData");
+
+                        #[derive(Serialize)]
+                        struct EndProvisioning<'t> {
+                            ptm: &'t str,
+                            tk: &'t str,
+                        }
+                        let end_provisioning = EndProvisioning { ptm: &ptm, tk: &tk };''',
+'''                        let (ptm, tk) = parse_finish_provisioning_response(http_status, &text)?;
+                        let rinfo = parse_finish_provisioning_rinfo(&text);
+
+                        debug!("GiveEndProvisioningData");
+
+                        #[derive(Serialize)]
+                        struct EndProvisioning<'t> {
+                            ptm: &'t str,
+                            tk: &'t str,
+                            #[serde(skip_serializing_if = "Option::is_none")]
+                            rinfo: Option<String>,
+                        }
+                        let end_provisioning = EndProvisioning {
+                            ptm: &ptm,
+                            tk: &tk,
+                            rinfo,
+                        };'''
     ),
 ])
 
