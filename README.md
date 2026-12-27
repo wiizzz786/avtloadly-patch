@@ -10,11 +10,6 @@ Supports both **`linux/amd64`** (x86_64) and **`linux/arm64`** (Raspberry Pi 4/5
 
 Apple's GrandSlam servers frequently reject logins from stock `atvloadly` (`plumesign`) and shared public Anisette servers with `-29004` / `-29003`. This patch bundles four fixes inside a **single `atvloadly` container**:
 
-1. **Embedded Pure-Go macOS ADI (`appleseum-anisette`)**: Wraps [`hyperion-cs/appleseum`](https://github.com/hyperion-cs/appleseum)'s pure-Go `applekit/internal/adi` in a lightweight Anisette v3 server running strictly on container loopback (`127.0.0.1:6969`, ~6 MB RAM, no port exposed). No Android `libCoreADI.so` emulation and no shared public servers.
-2. **AuthKit TLS GrandSlam Relay**: Forwards `plumesign`'s GrandSlam requests (`init`, `complete`, `apptokens`) through Appleseum's `httpx` client (`utls` macOS AuthKit TLS fingerprint, `X-Apple-I-MD*` HTTP headers, and a TTL-cleaned per-device cookie jar).
-3. **Patched `plumesign` (`apply-v4.py`)**: Updates `bitxeno/PlumeImpactor` headers and CPD (`Darwin/27.2.0`, `X-Apple-I-SRL-NO`, `X-Xcode-Version: 27.0`, `capp: Xcode`, `loc: en_US`) and routes GrandSlam requests through `PLUME_GSA_URL`.
-4. **Automatic `-29004` / `503` Retry (`plumesign-wrapper`)**: Apple probabilistically rejects some brand-new machine identities on the first attempt. The wrapper automatically clears fresh Anisette state and retries with jittered backoff (up to 24 attempts, ~5–15 seconds total) while passing interactive 2FA prompts straight through to `atvloadly`.
-
 ---
 
 ## Prerequisites
