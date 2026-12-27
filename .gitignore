@@ -1,4 +1,5 @@
 data/
+dist-windows/
 .env
 *.ipa
 plumesign-patched

@@ -1,0 +1,35 @@
+# Docker Compose configuration for macOS & Windows (Docker Desktop).
+# Docker Desktop runs inside a Linux VM without host /var/run/dbus or /var/run/avahi-daemon
+# sockets, so zeroconf is disabled — add your Apple TV by its LAN IP in the atvloadly UI.
+
+services:
+  atvloadly:
+    container_name: atvloadly
+    hostname: atvloadly
+    build: .
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - ZEROCONF_ENABLED=false
+      - ANISETTE_PORT=${ANISETTE_PORT:-6969}
+      - EXPOSE_ANISETTE=${EXPOSE_ANISETTE:-false}
+      - ANISETTE_URL=${ANISETTE_URL:-}
+      - PLUMESIGN_MAX_RETRIES=${PLUMESIGN_MAX_RETRIES:-24}
+    volumes:
+      - ${ATVLOADLY_DATA_DIR:-./data}:/data
+    ports:
+      - "${ATVLOADLY_PORT:-5533}:80/tcp"
+    ulimits:
+      core: 0
+    restart: unless-stopped
+
+  appleseum-anisette:
+    container_name: appleseum-anisette
+    profiles:
+      - selfhosted-anisette
+    build:
+      context: .
+      dockerfile: Dockerfile.anisette
+    ports:
+      - "${ANISETTE_HOST_PORT:-6969}:6969/tcp"
+    restart: unless-stopped

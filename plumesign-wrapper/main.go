@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,11 +19,37 @@ import (
 	"time"
 )
 
-const (
-	realBin           = "/usr/bin/plumesign.real"
-	defaultMaxRetries = 24
-	logFilePath       = "/data/appleseum-adi.log"
-)
+const defaultMaxRetries = 24
+
+func resolveRealBin() string {
+	if v := os.Getenv("PLUMESIGN_REAL_BIN"); v != "" {
+		return v
+	}
+	name := "plumesign.real"
+	if runtime.GOOS == "windows" {
+		name = "plumesign.real.exe"
+	}
+	if exe, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		candidate := filepath.Join(filepath.Dir(exe), name)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return "/usr/bin/" + name
+}
+
+func resolveLogPath() string {
+	if v := os.Getenv("PLUMESIGN_WRAPPER_LOG"); v != "" {
+		return v
+	}
+	if info, err := os.Stat("/data"); err == nil && info.IsDir() {
+		return "/data/appleseum-adi.log"
+	}
+	return filepath.Join(os.TempDir(), "appleseum-adi.log")
+}
 
 func maxRetries() int {
 	if v := os.Getenv("PLUMESIGN_MAX_RETRIES"); v != "" {
@@ -41,7 +69,7 @@ func jitter(min, max time.Duration) time.Duration {
 }
 
 func logRetry(format string, args ...any) {
-	f, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	f, err := os.OpenFile(resolveLogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
 		return
 	}
@@ -67,12 +95,26 @@ func isAccountLogin(args []string) bool {
 	return len(args) >= 3 && args[1] == "account" && args[2] == "login"
 }
 
-func main() {
-	if !isAccountLogin(os.Args) {
-		if err := syscall.Exec(realBin, os.Args, os.Environ()); err != nil {
-			fmt.Fprintf(os.Stderr, "exec %s: %v\n", realBin, err)
-			os.Exit(1)
+func passthrough(realBin string, args []string) {
+	cmd := exec.Command(realBin, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = os.Environ()
+	if err := cmd.Run(); err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			os.Exit(exitErr.ExitCode())
 		}
+		fmt.Fprintf(os.Stderr, "exec %s: %v\n", realBin, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func main() {
+	realBin := resolveRealBin()
+	if !isAccountLogin(os.Args) {
+		passthrough(realBin, os.Args[1:])
 	}
 
 	account := findArg(os.Args[1:], "-u", "--username")
@@ -83,7 +125,7 @@ func main() {
 	if !hasPassFlag {
 		line, err := stdinReader.ReadString('\n')
 		if err != nil && len(line) == 0 {
-			_ = syscall.Exec(realBin, os.Args, os.Environ())
+			passthrough(realBin, os.Args[1:])
 		}
 		passwordLine = line
 	}
@@ -93,9 +135,8 @@ func main() {
 	var activeProc *os.Process
 	cancelled := false
 
-	// Forward SIGINT/SIGTERM from atvloadly cleanly to the active child process
 	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		sig := <-sigCh
 		activeMu.Lock()
@@ -103,11 +144,14 @@ func main() {
 		p := activeProc
 		activeMu.Unlock()
 		if p != nil {
-			_ = p.Signal(sig)
+			if runtime.GOOS == "windows" {
+				_ = p.Kill()
+			} else {
+				_ = p.Signal(sig)
+			}
 		}
 	}()
 
-	// Forward subsequent stdin (2FA codes / SMS selection) to whichever child is active
 	go func() {
 		buf := make([]byte, 1024)
 		for {
@@ -250,7 +294,8 @@ func main() {
 		isTransient := strings.Contains(combined, "HTTP 503") ||
 			strings.Contains(combined, "503 Service Unavailable") ||
 			strings.Contains(combined, "HTTP 502") ||
-			strings.Contains(combined, "Connection refused")
+			strings.Contains(combined, "Connection refused") ||
+			strings.Contains(combined, "connectex")
 
 		if !wasCancelled && !streaming && waitErr != nil && (is29004 || isTransient) && attempt < limit {
 			reason := "-29004"

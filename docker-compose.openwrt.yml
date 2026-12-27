@@ -1,0 +1,37 @@
+# Docker Compose configuration for OpenWrt routers (x86_64 / arm64).
+# Uses host networking (recommended on OpenWrt) and omits AppArmor options.
+# Prerequisite on OpenWrt:
+#   opkg update && opkg install avahi-dbus-daemon && /etc/init.d/avahi-daemon enable && /etc/init.d/avahi-daemon start
+
+services:
+  atvloadly:
+    container_name: atvloadly
+    build: .
+    network_mode: host
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - SERVICE_PORT=${ATVLOADLY_PORT:-5533}
+      - ANISETTE_PORT=${ANISETTE_PORT:-6969}
+      - EXPOSE_ANISETTE=${EXPOSE_ANISETTE:-false}
+      - ANISETTE_URL=${ANISETTE_URL:-}
+      - PLUMESIGN_MAX_RETRIES=${PLUMESIGN_MAX_RETRIES:-24}
+    volumes:
+      - ${ATVLOADLY_DATA_DIR:-./data}:/data
+      - /var/run/dbus:/var/run/dbus
+      - /var/run/avahi-daemon:/var/run/avahi-daemon
+    ulimits:
+      core: 0
+    restart: unless-stopped
+
+  appleseum-anisette:
+    container_name: appleseum-anisette
+    profiles:
+      - selfhosted-anisette
+    build:
+      context: .
+      dockerfile: Dockerfile.anisette
+    network_mode: host
+    environment:
+      - LISTEN_ADDR=0.0.0.0:${ANISETTE_HOST_PORT:-6969}
+    restart: unless-stopped
