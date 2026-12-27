@@ -2,16 +2,17 @@
 set -e
 
 PORT="${ANISETTE_PORT:-6969}"
+WEB_PORT="${ATVLOADLY_PORT:-5533}"
+HOST_PORT="${ANISETTE_HOST_PORT:-${PORT}}"
+DISPLAY_HOST="${HOST_IP:-<your-server-ip>}"
 EXTERNAL_URL="${ANISETTE_URL:-}"
-EXPOSE="${EXPOSE_ANISETTE:-false}"
+EXPOSE="${EXPOSE_ANISETTE:-true}"
 
 if [ -n "${EXTERNAL_URL}" ]; then
-    # Use a separate self-hosted Appleseum Anisette container/URL (strip trailing slash)
     CLEAN_URL="${EXTERNAL_URL%/}"
     TARGET_ANISETTE_URL="${CLEAN_URL}"
     export PLUME_GSA_URL="${PLUME_GSA_URL:-${CLEAN_URL}/grandslam/GsService2}"
 else
-    # Run embedded Appleseum ADI + AuthKit GSA relay inside this container
     if [ "${EXPOSE}" = "true" ]; then
         BIND_ADDR="0.0.0.0:${PORT}"
     else
@@ -22,14 +23,26 @@ else
 
     LISTEN_ADDR="${BIND_ADDR}" /usr/local/bin/appleseum-anisette >/data/appleseum-adi.log 2>&1 &
 
-    # Wait up to 2s until the local helper is listening
-    PORT_HEX=$(printf '%04X' "${PORT}")
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-        if [ -r /proc/net/tcp ] && grep -qi ":${PORT_HEX} 00000000:0000 0A" /proc/net/tcp; then
-            break
+    # Wait up to 3s until embedded Anisette server responds on /health
+    READY=0
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+        if command -v curl >/dev/null 2>&1; then
+            if curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+                READY=1
+                break
+            fi
+        elif [ -r /proc/net/tcp ]; then
+            PORT_HEX=$(printf '%04X' "${PORT}")
+            if grep -qi ":${PORT_HEX} 00000000:0000 0A" /proc/net/tcp; then
+                READY=1
+                break
+            fi
         fi
         sleep 0.1
     done
+    if [ "${READY}" != "1" ]; then
+        echo "WARNING: embedded appleseum-anisette did not become ready on ${BIND_ADDR} (check /data/appleseum-adi.log)" >&2
+    fi
 fi
 
 # Auto-configure atvloadly's Anisette URL
@@ -37,5 +50,18 @@ mkdir -p /data/PlumeImpactor
 if [ "${FORCE_LOCAL_ANISETTE:-true}" = "true" ] || [ ! -f /data/PlumeImpactor/anisette.json ]; then
     printf '{\n  "url": "%s"\n}\n' "${TARGET_ANISETTE_URL}" > /data/PlumeImpactor/anisette.json
 fi
+
+echo "=================================================================="
+echo "  atvloadly + Appleseum Anisette v3 started!"
+echo "  atvloadly Web UI:      http://${DISPLAY_HOST}:${WEB_PORT}"
+if [ -n "${EXTERNAL_URL}" ]; then
+    echo "  Use this Anisette URL: ${TARGET_ANISETTE_URL}"
+elif [ "${EXPOSE}" = "true" ]; then
+    echo "  Use this Anisette URL: http://${DISPLAY_HOST}:${HOST_PORT}"
+    echo "  (Inside atvloadly, auto-set to: http://127.0.0.1:${PORT})"
+else
+    echo "  Anisette (private):    http://127.0.0.1:${PORT} (loopback only)"
+fi
+echo "=================================================================="
 
 exec /entrypoint.sh "$@"

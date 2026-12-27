@@ -10,15 +10,19 @@ services:
     security_opt:
       - seccomp:unconfined
     environment:
+      - HOST_IP=${HOST_IP:-127.0.0.1}
+      - ATVLOADLY_PORT=${ATVLOADLY_PORT:-5533}
       - ZEROCONF_ENABLED=false
       - ANISETTE_PORT=${ANISETTE_PORT:-6969}
-      - EXPOSE_ANISETTE=${EXPOSE_ANISETTE:-false}
+      - ANISETTE_HOST_PORT=${ANISETTE_HOST_PORT:-6969}
+      - EXPOSE_ANISETTE=${EXPOSE_ANISETTE:-true}
       - ANISETTE_URL=${ANISETTE_URL:-}
       - PLUMESIGN_MAX_RETRIES=${PLUMESIGN_MAX_RETRIES:-24}
     volumes:
       - ${ATVLOADLY_DATA_DIR:-./data}:/data
     ports:
       - "${ATVLOADLY_PORT:-5533}:80/tcp"
+      - "${ANISETTE_HOST_PORT:-6969}:${ANISETTE_PORT:-6969}/tcp"
     ulimits:
       core: 0
     restart: unless-stopped
@@ -26,7 +30,7 @@ services:
   appleseum-anisette:
     container_name: appleseum-anisette
     profiles:
-      - selfhosted-anisette
+      - standalone-anisette
     build:
       context: .
       dockerfile: Dockerfile.anisette

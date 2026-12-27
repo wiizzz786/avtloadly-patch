@@ -1,15 +1,16 @@
 <#
 .SYNOPSIS
   Windows setup script for atvloadly-appleseum-patch (Docker Desktop or native Windows build).
+  Automatically starts atvloadly (:5533) AND the local self-hosted Appleseum Anisette v3 server (:6969).
 
 .EXAMPLE
   .\setup.ps1
-  .\setup.ps1 -SelfHostedAnisette
+  .\setup.ps1 -PrivateAnisette
   .\setup.ps1 -DataDir "C:\atvloadly\data" -ResetAnisette
   .\setup.ps1 -NativeBuild
 #>
 param(
-    [switch]$SelfHostedAnisette,
+    [switch]$PrivateAnisette,
     [switch]$NativeBuild,
     [string]$DataDir = "./data",
     [int]$Port = 5533,
@@ -18,6 +19,15 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# Detect LAN IPv4 address for the startup banner
+$hostIp = "127.0.0.1"
+try {
+    $ipObj = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" -and $_.PrefixOrigin -ne "WellKnown" } |
+        Select-Object -First 1
+    if ($ipObj -and $ipObj.IPAddress) { $hostIp = $ipObj.IPAddress }
+} catch {}
 
 if ($NativeBuild) {
     foreach ($tool in @("git", "go", "cargo", "python")) {
@@ -29,7 +39,7 @@ if ($NativeBuild) {
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ("atvloadly-patch-" + [System.Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $outDir, $work | Out-Null
     try {
-        Write-Host "==> Building native Windows appleseum-anisette.exe + plumesign-wrapper.exe..."
+        Write-Host "==> Building native Windows appleseum-anisette.exe + plumesign.exe..."
         $appleDir = Join-Path $work "appleseum"
         git init $appleDir | Out-Null
         git -C $appleDir remote add origin https://github.com/hyperion-cs/appleseum.git
@@ -54,12 +64,12 @@ if ($NativeBuild) {
         Pop-Location
 
         Write-Host ""
-        Write-Host "Done! Native Windows binaries built in: $outDir"
-        Write-Host "  1. Start: $outDir\appleseum-anisette.exe  (listens on 127.0.0.1:6969)"
-        Write-Host "  2. In your atvloadly Windows install folder, back up the stock plumesign.exe and copy BOTH:"
-        Write-Host "       $outDir\plumesign.exe       -> <atvloadly>\...\plumesign.exe"
-        Write-Host "       $outDir\plumesign.real.exe  -> <atvloadly>\...\plumesign.real.exe"
-        Write-Host "  3. Open atvloadly, set Anisette Server to http://127.0.0.1:6969, reset old Anisette data, and log in."
+        Write-Host "=================================================================="
+        Write-Host "  Native Windows binaries built in: $outDir"
+        Write-Host "  1. Start: $outDir\appleseum-anisette.exe"
+        Write-Host "  2. Copy plumesign.exe + plumesign.real.exe into your atvloadly folder"
+        Write-Host "  3. Use this Anisette URL in atvloadly: http://127.0.0.1:$AnisettePort"
+        Write-Host "=================================================================="
     } finally {
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }
@@ -72,32 +82,21 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 }
 
 $composeFile = "docker-compose.desktop.yml"
-$envLines = @(
+$expose = if ($PrivateAnisette) { "false" } else { "true" }
+@(
     "COMPOSE_FILE=$composeFile",
+    "HOST_IP=$hostIp",
     "ATVLOADLY_PORT=$Port",
+    "ANISETTE_PORT=$AnisettePort",
     "ANISETTE_HOST_PORT=$AnisettePort",
+    "EXPOSE_ANISETTE=$expose",
     "ATVLOADLY_DATA_DIR=$DataDir"
-)
-
-if ($SelfHostedAnisette) {
-    $envLines += "ANISETTE_URL=http://appleseum-anisette:6969"
-    $envLines += "COMPOSE_PROFILES=selfhosted-anisette"
-} else {
-    $envLines += "ANISETTE_URL="
-    $envLines += "COMPOSE_PROFILES="
-}
-
-$envLines | Set-Content -Encoding ASCII (Join-Path $PSScriptRoot ".env")
+) | Set-Content -Encoding ASCII (Join-Path $PSScriptRoot ".env")
 
 Push-Location $PSScriptRoot
 try {
-    if ($SelfHostedAnisette) {
-        Write-Host "==> Building & starting atvloadly + dedicated self-hosted Appleseum Anisette v3 container..."
-        docker compose -f $composeFile --profile selfhosted-anisette up -d --build --force-recreate
-    } else {
-        Write-Host "==> Building & starting single self-contained atvloadly container (embedded loopback Anisette)..."
-        docker compose -f $composeFile up -d --build --remove-orphans --force-recreate
-    }
+    Write-Host "==> Building & starting atvloadly + local Appleseum Anisette v3 server..."
+    docker compose -f $composeFile up -d --build --remove-orphans --force-recreate
 
     if ($ResetAnisette) {
         Write-Host "==> Clearing old cached Anisette state..."
@@ -108,12 +107,14 @@ try {
 }
 
 Write-Host ""
-Write-Host "Done!"
-Write-Host "  atvloadly Web UI: http://127.0.0.1:$Port"
-if ($SelfHostedAnisette) {
-    Write-Host "  Self-hosted Anisette v3 URL (LAN/other apps): http://127.0.0.1:$AnisettePort"
-    Write-Host "  atvloadly Anisette URL: http://appleseum-anisette:6969 (auto-configured)"
+Write-Host "=================================================================="
+Write-Host "  atvloadly + Appleseum Anisette v3 is running!"
+Write-Host "  atvloadly Web UI:      http://${hostIp}:${Port}"
+if (-not $PrivateAnisette) {
+    Write-Host "  Use this Anisette URL: http://${hostIp}:${AnisettePort}"
+    Write-Host "  (Inside atvloadly, auto-set to: http://127.0.0.1:$AnisettePort)"
 } else {
-    Write-Host "  Anisette mode: embedded loopback inside atvloadly (http://127.0.0.1:6969)"
+    Write-Host "  Anisette (private):    http://127.0.0.1:$AnisettePort (loopback only)"
 }
-Write-Host "  Note: On Windows Docker Desktop, add your Apple TV by its LAN IP in the atvloadly UI."
+Write-Host "=================================================================="
+Write-Host "Note: On Windows Docker Desktop, add your Apple TV by its LAN IP in the atvloadly UI."

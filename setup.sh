@@ -2,14 +2,17 @@
 # Cross-platform POSIX setup script for Linux, OpenWrt (ash), and macOS (sh/zsh).
 # For Windows, use setup.ps1 in PowerShell.
 #
+# By default, builds and starts a single atvloadly container with the self-hosted
+# Appleseum Anisette v3 server auto-started and exposed on port 6969.
+#
 # Usage:
-#   ./setup.sh                        # Auto-detect OS, single self-contained container
-#   ./setup.sh --selfhosted-anisette  # Also start a dedicated self-hosted Anisette v3 container on :6969
+#   ./setup.sh                        # Auto-detect OS, auto-start atvloadly + local Anisette (:6969)
+#   ./setup.sh --private-anisette     # Keep Anisette private on loopback (not exposed on LAN)
 #   ./setup.sh --data-dir /path/data  # Reuse an existing atvloadly data directory
 #   ./setup.sh --native-mac           # Build native macOS binaries & patch /Applications/atvloadly.app
 set -eu
 
-SELFHOSTED=false
+EXPOSE_ANI=true
 NATIVE_MAC=false
 DATA_DIR=""
 WEB_PORT="${ATVLOADLY_PORT:-5533}"
@@ -20,7 +23,11 @@ PLATFORM_OVERRIDE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --selfhosted-anisette)
-      SELFHOSTED=true
+      EXPOSE_ANI=true
+      shift
+      ;;
+    --private-anisette)
+      EXPOSE_ANI=false
       shift
       ;;
     --native-mac)
@@ -54,14 +61,16 @@ Usage: ./setup.sh [options]
 Supported platforms: Linux (x86_64/arm64), OpenWrt (ash), macOS (Intel/Apple Silicon).
 For Windows, run: .\setup.ps1
 
+By default, starts atvloadly (:5533) AND auto-starts the local self-hosted
+Appleseum Anisette v3 server (:6969) inside the container, printing the exact
+URLs to use.
+
 Options:
-  --selfhosted-anisette   Also start a dedicated self-hosted Appleseum Anisette v3
-                          Docker container on port 6969 (http://<ip>:6969) and
-                          auto-configure atvloadly to use it.
+  --private-anisette      Keep Anisette bound to container loopback only (do not expose :6969 on LAN).
   --platform <os>         Force platform: linux | openwrt | macos (auto-detected).
   --data-dir <path>       Reuse an existing atvloadly data directory (default: ./data).
   --port <port>           Host port for atvloadly web UI (default: 5533).
-  --anisette-port <port>  Host port for optional self-hosted Anisette (default: 6969).
+  --anisette-port <port>  Host port for self-hosted Anisette v3 server (default: 6969).
   --reset-anisette        Clear cached /data/PlumeImpactor/anisette/* before login.
   --native-mac            Build native macOS binaries (requires Go & Rust) and patch
                           /Applications/atvloadly.app without Docker.
@@ -93,6 +102,27 @@ if [ -z "${PLATFORM}" ]; then
       PLATFORM="linux"
       ;;
   esac
+fi
+
+# Detect LAN IP for the startup banner
+HOST_IP="127.0.0.1"
+if [ "${PLATFORM}" = "macos" ]; then
+  for iface in en0 en1; do
+    TMP_IP="$(ipconfig getifaddr "${iface}" 2>/dev/null || true)"
+    if [ -n "${TMP_IP}" ]; then
+      HOST_IP="${TMP_IP}"
+      break
+    fi
+  done
+else
+  if command -v hostname >/dev/null 2>&1; then
+    TMP_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    [ -n "${TMP_IP}" ] && HOST_IP="${TMP_IP}"
+  fi
+  if [ "${HOST_IP}" = "127.0.0.1" ] && command -v ip >/dev/null 2>&1; then
+    TMP_IP="$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1 || true)"
+    [ -n "${TMP_IP}" ] && HOST_IP="${TMP_IP}"
+  fi
 fi
 
 # Optional native macOS desktop app patcher (no Docker required)
@@ -136,8 +166,8 @@ if [ "${NATIVE_MAC}" = "true" ]; then
   cp "${WORK}/appleseum-anisette" "${HOME}/.local/bin/appleseum-anisette"
   chmod +x "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.real" "${HOME}/.local/bin/appleseum-anisette"
 
-  BIND_HOST="127.0.0.1"
-  [ "${SELFHOSTED}" = "true" ] && BIND_HOST="0.0.0.0"
+  BIND_HOST="0.0.0.0"
+  [ "${EXPOSE_ANI}" = "false" ] && BIND_HOST="127.0.0.1"
   PLIST="${HOME}/Library/LaunchAgents/com.appleseum.anisette.plist"
   cat > "${PLIST}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -153,10 +183,13 @@ EOF
   launchctl unload "${PLIST}" 2>/dev/null || true
   launchctl load "${PLIST}"
   echo ""
-  echo "Done (native macOS)!"
-  echo "  1. Open atvloadly.app"
-  echo "  2. Set Settings -> Anisette Server to: http://127.0.0.1:${ANI_PORT}"
-  echo "  3. Clear old Anisette data for your account and log in."
+  echo "=================================================================="
+  echo "  Done (native macOS)!"
+  echo "  Use this Anisette URL in atvloadly.app: http://127.0.0.1:${ANI_PORT}"
+  if [ "${EXPOSE_ANI}" = "true" ]; then
+    echo "  LAN Anisette URL (SideStore/other apps): http://${HOST_IP}:${ANI_PORT}"
+  fi
+  echo "=================================================================="
   exit 0
 fi
 
@@ -172,12 +205,9 @@ else
 fi
 
 COMPOSE_FILE="docker-compose.yml"
-ANI_INTERNAL_URL="http://appleseum-anisette:6969"
-
 case "${PLATFORM}" in
   openwrt)
     COMPOSE_FILE="docker-compose.openwrt.yml"
-    ANI_INTERNAL_URL="http://127.0.0.1:${ANI_PORT}"
     if [ ! -S /var/run/avahi-daemon/socket ]; then
       echo "Warning: /var/run/avahi-daemon/socket not found. On OpenWrt run:"
       echo "  opkg update && opkg install avahi-dbus-daemon && /etc/init.d/avahi-daemon enable && /etc/init.d/avahi-daemon start"
@@ -198,50 +228,36 @@ esac
 
 {
   echo "COMPOSE_FILE=${COMPOSE_FILE}"
+  echo "HOST_IP=${HOST_IP}"
   echo "ATVLOADLY_PORT=${WEB_PORT}"
+  echo "ANISETTE_PORT=${ANI_PORT}"
   echo "ANISETTE_HOST_PORT=${ANI_PORT}"
+  echo "EXPOSE_ANISETTE=${EXPOSE_ANI}"
   if [ -n "${DATA_DIR}" ]; then
     echo "ATVLOADLY_DATA_DIR=${DATA_DIR}"
   else
     echo "ATVLOADLY_DATA_DIR=./data"
   fi
-  if [ "${SELFHOSTED}" = "true" ]; then
-    echo "ANISETTE_URL=${ANI_INTERNAL_URL}"
-    echo "COMPOSE_PROFILES=selfhosted-anisette"
-  else
-    echo "ANISETTE_URL="
-    echo "COMPOSE_PROFILES="
-  fi
 } > .env
 
 echo "==> Platform: ${PLATFORM} (${COMPOSE_FILE})"
-if [ "${SELFHOSTED}" = "true" ]; then
-  echo "==> Building & starting atvloadly + dedicated self-hosted Appleseum Anisette v3 container..."
-  ${COMPOSE} -f "${COMPOSE_FILE}" --profile selfhosted-anisette up -d --build --force-recreate
-else
-  echo "==> Building & starting single self-contained atvloadly container (embedded loopback Anisette)..."
-  ${COMPOSE} -f "${COMPOSE_FILE}" up -d --build --remove-orphans --force-recreate
-fi
+echo "==> Building & starting atvloadly + local Appleseum Anisette v3 server..."
+${COMPOSE} -f "${COMPOSE_FILE}" up -d --build --remove-orphans --force-recreate
 
 if [ "${CLEAR_OLD_ANISETTE}" = "true" ]; then
   echo "==> Clearing old cached Anisette state..."
   docker exec atvloadly sh -c 'rm -rf /data/PlumeImpactor/anisette/*'
 fi
 
-HOST_IP="127.0.0.1"
-if command -v hostname >/dev/null 2>&1; then
-  TMP_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
-  [ -n "${TMP_IP}" ] && HOST_IP="${TMP_IP}"
-fi
-
 echo ""
-echo "Done!"
-echo "  atvloadly Web UI: http://${HOST_IP}:${WEB_PORT}"
-if [ "${SELFHOSTED}" = "true" ]; then
-  echo "  Self-hosted Anisette v3 URL (LAN/other apps): http://${HOST_IP}:${ANI_PORT}"
-  echo "  atvloadly Anisette URL: ${ANI_INTERNAL_URL} (auto-configured)"
+echo "=================================================================="
+echo "  atvloadly + Appleseum Anisette v3 is running!"
+echo "  atvloadly Web UI:      http://${HOST_IP}:${WEB_PORT}"
+if [ "${EXPOSE_ANI}" = "true" ]; then
+  echo "  Use this Anisette URL: http://${HOST_IP}:${ANI_PORT}"
+  echo "  (Inside atvloadly, auto-set to: http://127.0.0.1:${ANI_PORT})"
 else
-  echo "  Anisette mode: embedded loopback inside atvloadly (http://127.0.0.1:6969, no extra port exposed)"
+  echo "  Anisette (private):    http://127.0.0.1:${ANI_PORT} (loopback only)"
 fi
-echo ""
+echo "=================================================================="
 echo "Tip: After clicking Login in atvloadly, wait ~5-15s while the wrapper silently retries any initial -29004 responses."

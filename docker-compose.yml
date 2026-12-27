@@ -7,12 +7,14 @@ services:
       - seccomp:unconfined
       - apparmor:unconfined
     environment:
-      # Internal loopback port for the embedded Appleseum Anisette helper
+      - HOST_IP=${HOST_IP:-}
+      - ATVLOADLY_PORT=${ATVLOADLY_PORT:-5533}
+      # Built-in self-hosted Appleseum Anisette v3 server starts automatically on :6969
       - ANISETTE_PORT=${ANISETTE_PORT:-6969}
-      # Set to true (and expose port 6969 below or use the selfhosted-anisette profile)
-      # to share the self-hosted Anisette v3 URL on your network
-      - EXPOSE_ANISETTE=${EXPOSE_ANISETTE:-false}
-      # Automatically set when using the optional standalone anisette container profile
+      - ANISETTE_HOST_PORT=${ANISETTE_HOST_PORT:-6969}
+      # Set to false to keep Anisette private on container loopback only (not reachable on LAN)
+      - EXPOSE_ANISETTE=${EXPOSE_ANISETTE:-true}
+      # Optional: point at an external/standalone appleseum-anisette URL
       - ANISETTE_URL=${ANISETTE_URL:-}
       # Max automatic retries for transient Apple -29004 / 503 login rejections
       - PLUMESIGN_MAX_RETRIES=${PLUMESIGN_MAX_RETRIES:-24}
@@ -22,17 +24,17 @@ services:
       - /var/run/avahi-daemon:/var/run/avahi-daemon
     ports:
       - "${ATVLOADLY_PORT:-5533}:80/tcp"
+      - "${ANISETTE_HOST_PORT:-6969}:${ANISETTE_PORT:-6969}/tcp"
     ulimits:
       core: 0
     restart: unless-stopped
 
-  # Optional: dedicated self-hosted Appleseum Anisette v3 container (exposes http://<host-ip>:6969)
-  # Enable via: ./setup.sh --selfhosted-anisette
-  # Or manually: ANISETTE_URL=http://appleseum-anisette:6969 docker compose --profile selfhosted-anisette up -d --build
+  # Optional: standalone Appleseum Anisette v3 container (if you want ONLY Anisette without atvloadly)
+  # Run with: docker compose --profile standalone-anisette up -d --build appleseum-anisette
   appleseum-anisette:
     container_name: appleseum-anisette
     profiles:
-      - selfhosted-anisette
+      - standalone-anisette
     build:
       context: .
       dockerfile: Dockerfile.anisette
