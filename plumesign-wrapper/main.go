@@ -134,6 +134,7 @@ func main() {
 	var activeStdin io.WriteCloser
 	var activeProc *os.Process
 	cancelled := false
+	interactiveCh := make(chan struct{}, 1)
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
@@ -152,7 +153,10 @@ func main() {
 		}
 	}()
 
+	// Only forward subsequent stdin (2FA codes / SMS selection) once an interactive
+	// prompt actually appears, so retries never consume or drop queued stdin input.
 	go func() {
+		<-interactiveCh
 		buf := make([]byte, 1024)
 		for {
 			n, err := stdinReader.Read(buf)
@@ -165,6 +169,12 @@ func main() {
 				}
 			}
 			if err != nil {
+				activeMu.Lock()
+				w := activeStdin
+				activeMu.Unlock()
+				if w != nil {
+					_ = w.Close()
+				}
 				return
 			}
 		}
@@ -215,7 +225,7 @@ func main() {
 		var outBuf, errBuf bytes.Buffer
 		streaming := false
 
-		flushAndStream := func() {
+		flushAndStream := func(interactive bool) {
 			bufMu.Lock()
 			if !streaming {
 				streaming = true
@@ -226,6 +236,12 @@ func main() {
 				if errBuf.Len() > 0 {
 					_, _ = os.Stderr.Write(errBuf.Bytes())
 					errBuf.Reset()
+				}
+				if interactive {
+					select {
+					case interactiveCh <- struct{}{}:
+					default:
+					}
 				}
 			}
 			bufMu.Unlock()
@@ -263,7 +279,7 @@ func main() {
 						s := store.String()
 						bufMu.Unlock()
 						if looksInteractive(s) {
-							flushAndStream()
+							flushAndStream(true)
 						}
 					}
 				}
@@ -316,7 +332,7 @@ func main() {
 			continue
 		}
 
-		flushAndStream()
+		flushAndStream(false)
 		if waitErr != nil {
 			if exitErr, ok := waitErr.(*exec.ExitError); ok {
 				os.Exit(exitErr.ExitCode())
