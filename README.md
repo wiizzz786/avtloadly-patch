@@ -1,4 +1,4 @@
-# atvloadly Appleseum Patch (Fix for SRP Error `-29004`)
+# atvloadly Appleseum Patch 
 
 A self-contained Docker patch for [`bitxeno/atvloadly`](https://github.com/bitxeno/atvloadly) that resolves Apple ID login failures caused by **`Authentication SRP error -29004: This action could not be completed due to possible environment mismatch`** ([bitxeno/atvloadly#344](https://github.com/bitxeno/atvloadly/issues/344)) — without needing any external public Anisette server or extra container.
 
