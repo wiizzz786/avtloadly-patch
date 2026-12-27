@@ -20,6 +20,7 @@ import (
 const (
 	realBin           = "/usr/bin/plumesign.real"
 	defaultMaxRetries = 24
+	logFilePath       = "/data/appleseum-adi.log"
 )
 
 func maxRetries() int {
@@ -37,6 +38,15 @@ func jitter(min, max time.Duration) time.Duration {
 		return min
 	}
 	return min + time.Duration(n.Int64())
+}
+
+func logRetry(format string, args ...any) {
+	f, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s plumesign-wrapper: "+format+"\n", append([]any{time.Now().UTC().Format("2006/01/02 15:04:05")}, args...)...)
 }
 
 func findArg(args []string, flags ...string) string {
@@ -237,14 +247,23 @@ func main() {
 
 		combined := outBuf.String() + "\n" + errBuf.String()
 		is29004 := strings.Contains(combined, "-29004")
-		is503 := strings.Contains(combined, "HTTP 503") || strings.Contains(combined, "503 Service Unavailable")
-		if !wasCancelled && !streaming && waitErr != nil && (is29004 || is503) && attempt < limit {
-			if account != "" {
+		isTransient := strings.Contains(combined, "HTTP 503") ||
+			strings.Contains(combined, "503 Service Unavailable") ||
+			strings.Contains(combined, "HTTP 502") ||
+			strings.Contains(combined, "Connection refused")
+
+		if !wasCancelled && !streaming && waitErr != nil && (is29004 || isTransient) && attempt < limit {
+			reason := "-29004"
+			if isTransient && !is29004 {
+				reason = "transient"
+			}
+			logRetry("attempt %d/%d hit %s; reprovisioning", attempt, limit, reason)
+			if is29004 && account != "" {
 				rm := exec.Command(realBin, "anisette", "remove", "-u", account)
 				rm.Env = os.Environ()
 				_ = rm.Run()
 			}
-			if is503 {
+			if isTransient && !is29004 {
 				time.Sleep(jitter(1024*time.Millisecond, 2048*time.Millisecond))
 			} else {
 				time.Sleep(jitter(128*time.Millisecond, 256*time.Millisecond))

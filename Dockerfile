@@ -37,4 +37,6 @@ COPY --from=go-builder /out/plumesign-wrapper /usr/bin/plumesign
 COPY --from=rust-builder /out-plumesign /usr/bin/plumesign.real
 COPY entrypoint-appleseum.sh /entrypoint-appleseum.sh
 RUN chmod +x /usr/local/bin/appleseum-anisette /usr/bin/plumesign /usr/bin/plumesign.real /entrypoint-appleseum.sh
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -sf http://127.0.0.1:${SERVICE_PORT:-80}/api/version >/dev/null 2>&1 || exit 1
 ENTRYPOINT ["/entrypoint-appleseum.sh"]

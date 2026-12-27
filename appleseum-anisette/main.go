@@ -11,8 +11,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/andybalholm/brotli"
@@ -60,6 +62,15 @@ func gsaClientFor(devID string) *http.Client {
 	c := httpx.NewClient(nil)
 	gsaClients[devID] = &cachedClient{client: c, lastUsed: now}
 	return c
+}
+
+func closeAllGSAClients() {
+	gsaMu.Lock()
+	defer gsaMu.Unlock()
+	for id, entry := range gsaClients {
+		entry.client.CloseIdleConnections()
+		delete(gsaClients, id)
+	}
 }
 
 func envOr(k, def string) string {
@@ -339,22 +350,43 @@ func handleGSARelay(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
+func handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status": "ok",
+		"engine": "appleseum-adi-v3",
+	})
+}
+
 func main() {
 	addr := envOr("LISTEN_ADDR", "127.0.0.1:6969")
 	mux := http.NewServeMux()
+	mux.HandleFunc("/", handleHealth)
+	mux.HandleFunc("/health", handleHealth)
 	mux.HandleFunc("/v3/client_info", handleClientInfo)
 	mux.HandleFunc("/v3/get_headers", handleGetHeaders)
 	mux.Handle("/v3/provisioning_session", websocket.Server{Handler: handleProvisioningWS})
 	mux.HandleFunc("/grandslam/GsService2", handleGSARelay)
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "engine": "appleseum-adi-v3"})
-	})
+
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		closeAllGSAClients()
+	}()
+
 	log.Printf("appleseum-adi listening on %s", addr)
-	log.Fatal(srv.ListenAndServe())
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
 }

@@ -1,0 +1,23 @@
+# Standalone pure-Go Appleseum Anisette v3 + AuthKit GSA relay image.
+# Useful if you want a dedicated self-hosted Anisette v3 URL (http://<host-ip>:6969)
+# shared across atvloadly, SideStore, iloader, or other containers.
+
+FROM golang:alpine AS builder
+ARG APPLESEUM_REF=c5d2c8456046107ef96c3994c0e83f667aa6f47c
+RUN apk add --no-cache git && \
+    git init /src && \
+    git -C /src remote add origin https://github.com/hyperion-cs/appleseum.git && \
+    git -C /src fetch --depth 1 origin "${APPLESEUM_REF}" && \
+    git -C /src checkout --detach FETCH_HEAD
+COPY appleseum-anisette/main.go /src/applekit/cmd/anisette-v3/main.go
+WORKDIR /src/applekit
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /appleseum-anisette ./cmd/anisette-v3
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata
+COPY --from=builder /appleseum-anisette /usr/local/bin/appleseum-anisette
+ENV LISTEN_ADDR=0.0.0.0:6969
+EXPOSE 6969
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:6969/health >/dev/null 2>&1 || exit 1
+ENTRYPOINT ["/usr/local/bin/appleseum-anisette"]

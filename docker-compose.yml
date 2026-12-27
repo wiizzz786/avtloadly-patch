@@ -7,16 +7,35 @@ services:
       - seccomp:unconfined
       - apparmor:unconfined
     environment:
-      # Optional: change if running with network_mode: host and port 6969 is in use
-      - ANISETTE_PORT=6969
-      # Optional: max automatic retries for transient Apple -29004 / 503 login rejections
-      - PLUMESIGN_MAX_RETRIES=24
+      # Internal loopback port for the embedded Appleseum Anisette helper
+      - ANISETTE_PORT=${ANISETTE_PORT:-6969}
+      # Set to true (and expose port 6969 below or use the selfhosted-anisette profile)
+      # to share the self-hosted Anisette v3 URL on your network
+      - EXPOSE_ANISETTE=${EXPOSE_ANISETTE:-false}
+      # Automatically set when using the optional standalone anisette container profile
+      - ANISETTE_URL=${ANISETTE_URL:-}
+      # Max automatic retries for transient Apple -29004 / 503 login rejections
+      - PLUMESIGN_MAX_RETRIES=${PLUMESIGN_MAX_RETRIES:-24}
     volumes:
-      - ./data:/data
+      - ${ATVLOADLY_DATA_DIR:-./data}:/data
       - /var/run/dbus:/var/run/dbus
       - /var/run/avahi-daemon:/var/run/avahi-daemon
     ports:
-      - 5533:80/tcp
+      - "${ATVLOADLY_PORT:-5533}:80/tcp"
     ulimits:
       core: 0
+    restart: unless-stopped
+
+  # Optional: dedicated self-hosted Appleseum Anisette v3 container (exposes http://<host-ip>:6969)
+  # Enable via: ./setup.sh --selfhosted-anisette
+  # Or manually: ANISETTE_URL=http://appleseum-anisette:6969 docker compose --profile selfhosted-anisette up -d --build
+  appleseum-anisette:
+    container_name: appleseum-anisette
+    profiles:
+      - selfhosted-anisette
+    build:
+      context: .
+      dockerfile: Dockerfile.anisette
+    ports:
+      - "${ANISETTE_HOST_PORT:-6969}:6969/tcp"
     restart: unless-stopped
