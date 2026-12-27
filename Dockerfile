@@ -16,7 +16,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/appleseum-anisette
 
 # Stage 2: Build patched plumesign 
 FROM ubuntu:22.04 AS rust-builder
-ARG PLUME_REF=v2.7.1-patch.23
+ARG PLUME_REF=v2.7.1-patch.24
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git build-essential pkg-config libssl-dev cmake perl python3 && \
@@ -31,7 +31,7 @@ RUN python3 /tmp/apply-v4.py /src && \
     cp target/release/plumesign /out-plumesign
 
 # Stage 3: atvloadly image
-FROM bitxeno/atvloadly:latest
+FROM bitxeno/atvloadly:v0.9.6
 COPY --from=go-builder /out/appleseum-anisette /usr/local/bin/appleseum-anisette
 COPY --from=go-builder /out/plumesign-wrapper /usr/bin/plumesign
 COPY --from=rust-builder /out-plumesign /usr/bin/plumesign.real
@@ -39,6 +39,5 @@ COPY entrypoint-appleseum.sh /entrypoint-appleseum.sh
 RUN chmod +x /usr/local/bin/appleseum-anisette /usr/bin/plumesign /usr/bin/plumesign.real /entrypoint-appleseum.sh
 EXPOSE 80 6969
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -sf "http://127.0.0.1:${SERVICE_PORT:-80}/api/version" >/dev/null 2>&1 && \
-      ([ -n "${ANISETTE_URL:-}" ] || curl -sf "http://127.0.0.1:${ANISETTE_PORT:-6969}/health" >/dev/null 2>&1) || exit 1
+  CMD sh -c 'fetch() { if command -v curl >/dev/null 2>&1; then curl -sf "$1" >/dev/null 2>&1; elif command -v wget >/dev/null 2>&1; then wget -qO- "$1" >/dev/null 2>&1; else return 1; fi; }; fetch "http://127.0.0.1:${SERVICE_PORT:-80}/api/version" && { [ -n "${ANISETTE_URL:-}" ] || fetch "http://127.0.0.1:${ANISETTE_PORT:-6969}/health"; }'
 ENTRYPOINT ["/entrypoint-appleseum.sh"]

@@ -95,6 +95,20 @@ func isAccountLogin(args []string) bool {
 	return len(args) >= 3 && args[1] == "account" && args[2] == "login"
 }
 
+// loginEnv makes the patched plumesign.real do one login attempt per wrapper
+// attempt. The wrapper owns the retry loop here, so the inner and outer retry
+// loops do not multiply into a long burst of logins.
+func loginEnv(base []string) []string {
+	out := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "PLUMESIGN_LOGIN_ATTEMPTS=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "PLUMESIGN_LOGIN_ATTEMPTS=1")
+}
+
 func passthrough(realBin string, args []string) {
 	cmd := exec.Command(realBin, args...)
 	cmd.Stdin = os.Stdin
@@ -118,6 +132,11 @@ func main() {
 	}
 
 	account := findArg(os.Args[1:], "-u", "--username")
+	if account == "" {
+		// Without a username the prompt order is user-defined and the wrapper
+		// cannot reset per-account anisette state; leave it to the real binary.
+		passthrough(realBin, os.Args[1:])
+	}
 	hasPassFlag := findArg(os.Args[1:], "-p", "--password") != ""
 
 	stdinReader := bufio.NewReader(os.Stdin)
@@ -134,21 +153,25 @@ func main() {
 	var activeStdin io.WriteCloser
 	var activeProc *os.Process
 	cancelled := false
+	stdinEOF := false
 	interactiveCh := make(chan struct{}, 1)
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		sig := <-sigCh
-		activeMu.Lock()
-		cancelled = true
-		p := activeProc
-		activeMu.Unlock()
-		if p != nil {
-			if runtime.GOOS == "windows" {
-				_ = p.Kill()
-			} else {
-				_ = p.Signal(sig)
+		for sig := range sigCh {
+			activeMu.Lock()
+			already := cancelled
+			cancelled = true
+			p := activeProc
+			activeMu.Unlock()
+			if p != nil {
+				// A second signal forces the child down.
+				if runtime.GOOS == "windows" || already {
+					_ = p.Kill()
+				} else {
+					_ = p.Signal(sig)
+				}
 			}
 		}
 	}()
@@ -170,6 +193,7 @@ func main() {
 			}
 			if err != nil {
 				activeMu.Lock()
+				stdinEOF = true
 				w := activeStdin
 				activeMu.Unlock()
 				if w != nil {
@@ -190,7 +214,7 @@ func main() {
 		activeMu.Unlock()
 
 		cmd := exec.Command(realBin, os.Args[1:]...)
-		cmd.Env = os.Environ()
+		cmd.Env = loginEnv(os.Environ())
 
 		childIn, err := cmd.StdinPipe()
 		if err != nil {
@@ -219,7 +243,12 @@ func main() {
 		activeMu.Lock()
 		activeStdin = childIn
 		activeProc = cmd.Process
+		eof := stdinEOF
 		activeMu.Unlock()
+		if eof {
+			// Parent stdin already ended: tell later children too.
+			_ = childIn.Close()
+		}
 
 		var bufMu sync.Mutex
 		var outBuf, errBuf bytes.Buffer
@@ -311,7 +340,9 @@ func main() {
 			strings.Contains(combined, "503 Service Unavailable") ||
 			strings.Contains(combined, "HTTP 502") ||
 			strings.Contains(combined, "Connection refused") ||
-			strings.Contains(combined, "connectex")
+			strings.Contains(combined, "connectex") ||
+			strings.Contains(combined, "error sending request") ||
+			strings.Contains(combined, "timed out")
 
 		if !wasCancelled && !streaming && waitErr != nil && (is29004 || isTransient) && attempt < limit {
 			reason := "-29004"
@@ -327,7 +358,7 @@ func main() {
 			if isTransient && !is29004 {
 				time.Sleep(jitter(1024*time.Millisecond, 2048*time.Millisecond))
 			} else {
-				time.Sleep(jitter(128*time.Millisecond, 256*time.Millisecond))
+				time.Sleep(jitter(250*time.Millisecond, 650*time.Millisecond))
 			}
 			continue
 		}

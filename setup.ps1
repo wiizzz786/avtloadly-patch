@@ -57,7 +57,7 @@ if ($NativeBuild) {
 
         Write-Host "==> Building patched native Windows plumesign.real.exe..."
         $plumeDir = Join-Path $work "plume"
-        git clone --depth 1 --branch v2.7.1-patch.23 https://github.com/bitxeno/PlumeImpactor $plumeDir
+        git clone --depth 1 --branch v2.7.1-patch.24 https://github.com/bitxeno/PlumeImpactor $plumeDir
         python "$PSScriptRoot\apply-v4.py" $plumeDir
         Push-Location $plumeDir
         cargo build -p plumesign --release
@@ -91,7 +91,7 @@ $expose = if ($PrivateAnisette) { "false" } else { "true" }
     "ANISETTE_PORT=$AnisettePort",
     "ANISETTE_HOST_PORT=$AnisettePort",
     "EXPOSE_ANISETTE=$expose",
-    "ATVLOADLY_DATA_DIR=$DataDir"
+    "ATVLOADLY_DATA_DIR=`"$DataDir`""
 ) | Set-Content -Encoding ASCII (Join-Path $PSScriptRoot ".env")
 
 Push-Location $PSScriptRoot

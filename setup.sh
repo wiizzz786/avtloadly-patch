@@ -160,7 +160,7 @@ if [ "${NATIVE_MAC}" = "true" ]; then
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${WORK}/plumesign-wrapper" ./cmd/plumesign-wrapper)
 
   echo "==> Cloning, patching & building plumesign (Rust)..."
-  git clone --depth 1 --branch v2.7.1-patch.23 https://github.com/bitxeno/PlumeImpactor "${WORK}/plume"
+  git clone --depth 1 --branch v2.7.1-patch.24 https://github.com/bitxeno/PlumeImpactor "${WORK}/plume"
   python3 apply-v4.py "${WORK}/plume"
   (cd "${WORK}/plume" && cargo build -p plumesign --release)
 
@@ -240,9 +240,9 @@ esac
   echo "ANISETTE_HOST_PORT=${ANI_PORT}"
   echo "EXPOSE_ANISETTE=${EXPOSE_ANI}"
   if [ -n "${DATA_DIR}" ]; then
-    echo "ATVLOADLY_DATA_DIR=${DATA_DIR}"
+    echo "ATVLOADLY_DATA_DIR=\"${DATA_DIR}\""
   else
-    echo "ATVLOADLY_DATA_DIR=./data"
+    echo "ATVLOADLY_DATA_DIR=\"./data\""
   fi
 } > .env
 

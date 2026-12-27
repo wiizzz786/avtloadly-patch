@@ -1,6 +1,6 @@
 # atvloadly Appleseum Patch
 
-A self-contained patch for [`bitxeno/atvloadly`](https://github.com/bitxeno/atvloadly) that fixes Apple ID login failures (`Authentication SRP error -29004`, [bitxeno/atvloadly#344](https://github.com/bitxeno/atvloadly/issues/344)) by auto-starting a local pure-Go macOS Anisette v3 server (`appleseum-anisette`) and AuthKit TLS relay right inside the Docker container.
+A self-contained patch for [`bitxeno/atvloadly`](https://github.com/bitxeno/atvloadly) **v0.9.6** (with PlumeImpactor **v2.7.1-patch.24**) that fixes Apple ID login failures (`Authentication SRP error -29004`, [bitxeno/atvloadly#344](https://github.com/bitxeno/atvloadly/issues/344)) by auto-starting a local pure-Go macOS Anisette v3 server (`appleseum-anisette`) and AuthKit TLS relay right inside the Docker container.
 
 Supports **Linux**, **OpenWrt**, **macOS**, and **Windows** (`amd64` / `arm64`).
 
@@ -146,12 +146,12 @@ Stop and remove your old `atvloadly` container (keep its `data` folder), then po
 ## Applying Only the `PlumeImpactor` Source Patch (`apply-v4.py`)
 
 ```sh
-git clone --depth 1 --branch v2.7.1-patch.23 https://github.com/bitxeno/PlumeImpactor
+git clone --depth 1 --branch v2.7.1-patch.24 https://github.com/bitxeno/PlumeImpactor
 python3 apply-v4.py ./PlumeImpactor
 cd PlumeImpactor && cargo build -p plumesign --release
 ```
 
-`apply-v4.py` routes `GSA_ENDPOINT` through `PLUME_GSA_URL` (default `http://127.0.0.1:6969/grandslam/GsService2`).
+`apply-v4.py` routes `GSA_ENDPOINT` through `PLUME_GSA_URL` (default `http://127.0.0.1:6969/grandslam/GsService2`) and makes `plumesign account login` retry `-29004` with a fresh device identity. Run it again on the same tree to check the patch: existing changes are skipped, missing targets fail with a clear message.
 
 ---
 
@@ -166,7 +166,8 @@ cd PlumeImpactor && cargo build -p plumesign --release
 | `ANISETTE_HOST_PORT` | `6969` | Host port mapped to the built-in Anisette v3 server. |
 | `EXPOSE_ANISETTE` | `true` | `true` binds `0.0.0.0:6969` (usable on LAN); `false` keeps Anisette private on container loopback `127.0.0.1:6969`. |
 | `ANISETTE_URL` | *(empty)* | Optional external `appleseum-anisette` URL; skips starting the built-in helper. |
-| `PLUMESIGN_MAX_RETRIES` | `24` | Max automatic retries on `-29004` / transient `502`/`503` during login. |
+| `PLUMESIGN_MAX_RETRIES` | `24` | Max login attempts the wrapper makes on `-29004` / transient `502`/`503`/network errors. |
+| `PLUMESIGN_LOGIN_ATTEMPTS` | `24` | Max `-29004` retries inside `plumesign.real` when it runs without the wrapper. The wrapper sets it to `1` and keeps its own loop. |
 | `FORCE_LOCAL_ANISETTE` | `true` | Auto-writes `/data/PlumeImpactor/anisette.json` on startup. |
 
 ---

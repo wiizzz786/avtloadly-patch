@@ -19,6 +19,7 @@ services:
       - EXPOSE_ANISETTE=${EXPOSE_ANISETTE:-true}
       - ANISETTE_URL=${ANISETTE_URL:-}
       - PLUMESIGN_MAX_RETRIES=${PLUMESIGN_MAX_RETRIES:-24}
+      - FORCE_LOCAL_ANISETTE=${FORCE_LOCAL_ANISETTE:-true}
     volumes:
       - ${ATVLOADLY_DATA_DIR:-./data}:/data
     ports:

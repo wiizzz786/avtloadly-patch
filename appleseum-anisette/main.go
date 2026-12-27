@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	defaultClientInfo = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+	defaultClientInfo = "<MacBookPro17,1> <Mac OS X;26.2.2;25C56> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 	defaultUserAgent  = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
 	defaultRinfo      = "50660608"
 	gsaUpstreamURL    = "https://gsa.apple.com/grandslam/GsService2"
@@ -191,6 +191,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func handleClientInfo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"message": "method not allowed"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"client_info": envOr("ANISETTE_CLIENT_INFO", defaultClientInfo),
 		"user_agent":  envOr("ANISETTE_USER_AGENT", defaultUserAgent),
@@ -234,7 +238,12 @@ func handleGetHeaders(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const wsTimeout = 60 * time.Second
+
 func sendWS(ws *websocket.Conn, v any) error {
+	if err := ws.SetDeadline(time.Now().Add(wsTimeout)); err != nil {
+		return err
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -243,6 +252,9 @@ func sendWS(ws *websocket.Conn, v any) error {
 }
 
 func recvWS(ws *websocket.Conn, dst any) error {
+	if err := ws.SetDeadline(time.Now().Add(wsTimeout)); err != nil {
+		return err
+	}
 	var txt string
 	if err := websocket.Message.Receive(ws, &txt); err != nil {
 		return err
@@ -252,7 +264,6 @@ func recvWS(ws *websocket.Conn, dst any) error {
 
 func handleProvisioningWS(ws *websocket.Conn) {
 	defer ws.Close()
-	_ = ws.SetDeadline(time.Now().Add(60 * time.Second))
 
 	if err := sendWS(ws, map[string]string{"result": "GiveIdentifier"}); err != nil {
 		return
@@ -408,10 +419,16 @@ func forwardGSA(ctx context.Context, rawBody []byte, inHeaders http.Header) (int
 
 	headers.Set("User-Agent", ua)
 	headers.Set("Accept", "*/*")
+	if accept := inHeaders.Get("Accept"); accept != "" {
+		headers.Set("Accept", accept)
+	}
 	headers.Set("Accept-Encoding", "gzip, deflate, br")
 	headers.Set("Accept-Language", "en-us")
 	headers.Set("Content-Type", "text/x-xml-plist")
 	headers.Set("Connection", "keep-alive")
+	if conn := inHeaders.Get("Connection"); conn != "" {
+		headers.Set("Connection", conn)
+	}
 	headers["X-MMe-Client-Info"] = []string{clientInfo}
 
 	for _, pair := range [][2]string{
@@ -426,6 +443,7 @@ func forwardGSA(ctx context.Context, rawBody []byte, inHeaders http.Header) (int
 		} else if pair[1] != "" {
 			headers.Set(pair[0], pair[1])
 		}
+		// Empty values are omitted: an empty header value is not the same as no header.
 	}
 
 	if cpd != nil {
@@ -461,6 +479,10 @@ func forwardGSA(ctx context.Context, rawBody []byte, inHeaders http.Header) (int
 }
 
 func handleGSARelay(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -478,6 +500,10 @@ func handleGSARelay(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"message": "method not allowed"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "ok",
 		"engine": "appleseum-adi-v3",
