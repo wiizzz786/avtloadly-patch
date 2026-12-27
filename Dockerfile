@@ -1,8 +1,6 @@
-# Multi-stage build: layers pure-Go Appleseum ADI + AuthKit TLS GSA relay
-# + patched plumesign + auto-retry wrapper onto bitxeno/atvloadly:latest.
-# Supports both linux/amd64 and linux/arm64 (Raspberry Pi / Apple Silicon).
 
-# Stage 1: Build pure-Go Appleseum Anisette v3 + GSA relay and plumesign wrapper
+
+# Stage 1: Build 
 FROM golang:alpine AS go-builder
 ARG APPLESEUM_REF=c5d2c8456046107ef96c3994c0e83f667aa6f47c
 RUN apk add --no-cache git && \
@@ -16,7 +14,7 @@ WORKDIR /src/applekit
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/appleseum-anisette ./cmd/anisette-v3 && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/plumesign-wrapper ./cmd/plumesign-wrapper
 
-# Stage 2: Build patched plumesign matching bitxeno/atvloadly's Ubuntu 22.04 glibc
+# Stage 2: Build patched plumesign 
 FROM ubuntu:22.04 AS rust-builder
 ARG PLUME_REF=v2.7.1-patch.23
 ENV DEBIAN_FRONTEND=noninteractive
@@ -32,7 +30,7 @@ RUN python3 /tmp/apply-v4.py /src && \
     cargo build -p plumesign --release && \
     cp target/release/plumesign /out-plumesign
 
-# Stage 3: Final self-contained atvloadly image
+# Stage 3: atvloadly image
 FROM bitxeno/atvloadly:latest
 COPY --from=go-builder /out/appleseum-anisette /usr/local/bin/appleseum-anisette
 COPY --from=go-builder /out/plumesign-wrapper /usr/bin/plumesign
