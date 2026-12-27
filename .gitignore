@@ -1,0 +1,6 @@
+data/
+*.ipa
+plumesign-patched
+plumesign-relay
+appleseum-anisette-bin
+.DS_Store

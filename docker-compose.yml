@@ -1,0 +1,22 @@
+services:
+  atvloadly:
+    container_name: atvloadly
+    hostname: atvloadly
+    build: .
+    security_opt:
+      - seccomp:unconfined
+      - apparmor:unconfined
+    environment:
+      # Optional: change if running with network_mode: host and port 6969 is in use
+      - ANISETTE_PORT=6969
+      # Optional: max automatic retries for transient Apple -29004 / 503 login rejections
+      - PLUMESIGN_MAX_RETRIES=24
+    volumes:
+      - ./data:/data
+      - /var/run/dbus:/var/run/dbus
+      - /var/run/avahi-daemon:/var/run/avahi-daemon
+    ports:
+      - 5533:80/tcp
+    ulimits:
+      core: 0
+    restart: unless-stopped

@@ -1,0 +1,264 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"fmt"
+	"io"
+	"math/big"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	realBin           = "/usr/bin/plumesign.real"
+	defaultMaxRetries = 24
+)
+
+func maxRetries() int {
+	if v := os.Getenv("PLUMESIGN_MAX_RETRIES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 64 {
+			return n
+		}
+	}
+	return defaultMaxRetries
+}
+
+func jitter(min, max time.Duration) time.Duration {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max-min)+1))
+	if err != nil {
+		return min
+	}
+	return min + time.Duration(n.Int64())
+}
+
+func findArg(args []string, flags ...string) string {
+	for i := 0; i < len(args); i++ {
+		for _, f := range flags {
+			if args[i] == f && i+1 < len(args) {
+				return args[i+1]
+			}
+			if strings.HasPrefix(args[i], f+"=") {
+				return strings.TrimPrefix(args[i], f+"=")
+			}
+		}
+	}
+	return ""
+}
+
+func isAccountLogin(args []string) bool {
+	return len(args) >= 3 && args[1] == "account" && args[2] == "login"
+}
+
+func main() {
+	if !isAccountLogin(os.Args) {
+		if err := syscall.Exec(realBin, os.Args, os.Environ()); err != nil {
+			fmt.Fprintf(os.Stderr, "exec %s: %v\n", realBin, err)
+			os.Exit(1)
+		}
+	}
+
+	account := findArg(os.Args[1:], "-u", "--username")
+	hasPassFlag := findArg(os.Args[1:], "-p", "--password") != ""
+
+	stdinReader := bufio.NewReader(os.Stdin)
+	var passwordLine string
+	if !hasPassFlag {
+		line, err := stdinReader.ReadString('\n')
+		if err != nil && len(line) == 0 {
+			_ = syscall.Exec(realBin, os.Args, os.Environ())
+		}
+		passwordLine = line
+	}
+
+	var activeMu sync.Mutex
+	var activeStdin io.WriteCloser
+	var activeProc *os.Process
+	cancelled := false
+
+	// Forward SIGINT/SIGTERM from atvloadly cleanly to the active child process
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		sig := <-sigCh
+		activeMu.Lock()
+		cancelled = true
+		p := activeProc
+		activeMu.Unlock()
+		if p != nil {
+			_ = p.Signal(sig)
+		}
+	}()
+
+	// Forward subsequent stdin (2FA codes / SMS selection) to whichever child is active
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			n, err := stdinReader.Read(buf)
+			if n > 0 {
+				activeMu.Lock()
+				w := activeStdin
+				activeMu.Unlock()
+				if w != nil {
+					_, _ = w.Write(buf[:n])
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	limit := maxRetries()
+	for attempt := 1; attempt <= limit; attempt++ {
+		activeMu.Lock()
+		if cancelled {
+			activeMu.Unlock()
+			os.Exit(130)
+		}
+		activeMu.Unlock()
+
+		cmd := exec.Command(realBin, os.Args[1:]...)
+		cmd.Env = os.Environ()
+
+		childIn, err := cmd.StdinPipe()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "stdin pipe: %v\n", err)
+			os.Exit(1)
+		}
+		outPipe, err := cmd.StdoutPipe()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "stdout pipe: %v\n", err)
+			os.Exit(1)
+		}
+		errPipe, err := cmd.StderrPipe()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "stderr pipe: %v\n", err)
+			os.Exit(1)
+		}
+
+		if err := cmd.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "start %s: %v\n", realBin, err)
+			os.Exit(1)
+		}
+
+		if !hasPassFlag && passwordLine != "" {
+			_, _ = io.WriteString(childIn, passwordLine)
+		}
+		activeMu.Lock()
+		activeStdin = childIn
+		activeProc = cmd.Process
+		activeMu.Unlock()
+
+		var bufMu sync.Mutex
+		var outBuf, errBuf bytes.Buffer
+		streaming := false
+
+		flushAndStream := func() {
+			bufMu.Lock()
+			if !streaming {
+				streaming = true
+				if outBuf.Len() > 0 {
+					_, _ = os.Stdout.Write(outBuf.Bytes())
+					outBuf.Reset()
+				}
+				if errBuf.Len() > 0 {
+					_, _ = os.Stderr.Write(errBuf.Bytes())
+					errBuf.Reset()
+				}
+			}
+			bufMu.Unlock()
+		}
+
+		looksInteractive := func(chunk string) bool {
+			low := strings.ToLower(chunk)
+			low = strings.ReplaceAll(low, "enter password:", "")
+			return strings.Contains(low, "2fa") ||
+				strings.Contains(low, "two-factor") ||
+				strings.Contains(low, "verification") ||
+				strings.Contains(low, "security code") ||
+				strings.Contains(low, "enter code") ||
+				strings.Contains(low, "sms") ||
+				strings.Contains(low, "trusted") ||
+				strings.Contains(low, "select a") ||
+				strings.Contains(low, "phone number")
+		}
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		pump := func(src io.Reader, dst *os.File, store *bytes.Buffer) {
+			defer wg.Done()
+			b := make([]byte, 4096)
+			for {
+				n, rerr := src.Read(b)
+				if n > 0 {
+					chunk := b[:n]
+					bufMu.Lock()
+					if streaming {
+						bufMu.Unlock()
+						_, _ = dst.Write(chunk)
+					} else {
+						store.Write(chunk)
+						s := store.String()
+						bufMu.Unlock()
+						if looksInteractive(s) {
+							flushAndStream()
+						}
+					}
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}
+		go pump(outPipe, os.Stdout, &outBuf)
+		go pump(errPipe, os.Stderr, &errBuf)
+
+		wg.Wait()
+		waitErr := cmd.Wait()
+
+		activeMu.Lock()
+		if activeStdin == childIn {
+			activeStdin = nil
+		}
+		if activeProc == cmd.Process {
+			activeProc = nil
+		}
+		wasCancelled := cancelled
+		activeMu.Unlock()
+		_ = childIn.Close()
+
+		combined := outBuf.String() + "\n" + errBuf.String()
+		is29004 := strings.Contains(combined, "-29004")
+		is503 := strings.Contains(combined, "HTTP 503") || strings.Contains(combined, "503 Service Unavailable")
+		if !wasCancelled && !streaming && waitErr != nil && (is29004 || is503) && attempt < limit {
+			if account != "" {
+				rm := exec.Command(realBin, "anisette", "remove", "-u", account)
+				rm.Env = os.Environ()
+				_ = rm.Run()
+			}
+			if is503 {
+				time.Sleep(jitter(1024*time.Millisecond, 2048*time.Millisecond))
+			} else {
+				time.Sleep(jitter(128*time.Millisecond, 256*time.Millisecond))
+			}
+			continue
+		}
+
+		flushAndStream()
+		if waitErr != nil {
+			if exitErr, ok := waitErr.(*exec.ExitError); ok {
+				os.Exit(exitErr.ExitCode())
+			}
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+}
