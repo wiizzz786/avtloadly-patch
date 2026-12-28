@@ -31,7 +31,7 @@ WORKDIR /src
 RUN COMMIT="$(git rev-parse --verify HEAD 2>/dev/null || echo unknown)" && \
     BUILD_DATE="$(date -u '+%Y-%m-%d-%H:%M:%S')" && \
     CGO_ENABLED=0 go build -trimpath \
-      -ldflags="-w -s -X github.com/bitxeno/atvloadly/internal/app/build.Version=${ATVLOADLY_REF}-patch -X github.com/bitxeno/atvloadly/internal/app/build.Commit=${COMMIT} -X github.com/bitxeno/atvloadly/internal/app/build.BuildDate=${BUILD_DATE} -X github.com/bitxeno/atvloadly/internal/app/build.Mode=production" \
+      -ldflags="-w -s -X github.com/bitxeno/atvloadly/internal/app/build.Version=${ATVLOADLY_REF}+patch -X github.com/bitxeno/atvloadly/internal/app/build.Commit=${COMMIT} -X github.com/bitxeno/atvloadly/internal/app/build.BuildDate=${BUILD_DATE} -X github.com/bitxeno/atvloadly/internal/app/build.Mode=production" \
       -o /out/atvloadly .
 
 # Stage 4: Build patched plumesign
