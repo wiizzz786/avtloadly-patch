@@ -200,6 +200,16 @@ EOF
 fi
 
 # Docker mode (Linux, OpenWrt, macOS Docker Desktop)
+# Docker Desktop on macOS keeps its CLI outside the default PATH.
+if ! command -v docker >/dev/null 2>&1; then
+  for DOCKER_DIR in "${HOME}/.docker/bin" "/Applications/Docker.app/Contents/Resources/bin"; do
+    if [ -x "${DOCKER_DIR}/docker" ]; then
+      PATH="${PATH}:${DOCKER_DIR}"
+      export PATH
+      break
+    fi
+  done
+fi
 command -v docker >/dev/null 2>&1 || { echo "Error: docker is not installed." >&2; exit 1; }
 if docker compose version >/dev/null 2>&1; then
   COMPOSE="docker compose"
