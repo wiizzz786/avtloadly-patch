@@ -23,10 +23,9 @@ RUN python3 /tmp/patch-ui.py /src && \
     npm ci && \
     npm run build
 
-# Stage 3: Build rebranded avtloadly-patch Go server binary
-FROM golang:alpine AS atv-builder
+# Stage 3: Build rebranded avtloadly-patch Go server binary (Debian glibc matches Ubuntu 22.04 target)
+FROM golang:bookworm AS atv-builder
 ARG ATVLOADLY_REF=v0.9.6
-RUN apk add --no-cache git
 COPY --from=web-builder /src /src
 WORKDIR /src
 RUN COMMIT="$(git rev-parse --verify HEAD 2>/dev/null || echo unknown)" && \
@@ -58,7 +57,9 @@ COPY --from=go-builder /out/appleseum-anisette /usr/local/bin/appleseum-anisette
 COPY --from=go-builder /out/plumesign-wrapper /usr/bin/plumesign
 COPY --from=rust-builder /out-plumesign /usr/bin/plumesign.real
 COPY entrypoint-appleseum.sh /entrypoint-appleseum.sh
-RUN chmod +x /usr/bin/atvloadly /usr/local/bin/appleseum-anisette /usr/bin/plumesign /usr/bin/plumesign.real /entrypoint-appleseum.sh
+RUN chmod +x /usr/bin/atvloadly /usr/local/bin/appleseum-anisette /usr/bin/plumesign /usr/bin/plumesign.real /entrypoint-appleseum.sh && \
+    /usr/bin/atvloadly --help >/dev/null && \
+    /usr/bin/plumesign.real --version >/dev/null
 EXPOSE 80 6969
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD sh -c 'fetch() { if command -v curl >/dev/null 2>&1; then curl -sf "$1" >/dev/null 2>&1; elif command -v wget >/dev/null 2>&1; then wget -qO- "$1" >/dev/null 2>&1; else return 1; fi; }; fetch "http://127.0.0.1:${SERVICE_PORT:-80}/api/version" && { [ -n "${ANISETTE_URL:-}" ] || fetch "http://127.0.0.1:${ANISETTE_PORT:-6969}/health"; }'
