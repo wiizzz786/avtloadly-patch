@@ -8,7 +8,7 @@ Supports **Linux**, **OpenWrt**, **macOS**, and **Windows** (`amd64` / `arm64`).
 
 ## Out-of-the-Box Behavior
 
-When you clone this repo and start the container (`./setup.sh`, `.\setup.ps1`, or `docker compose up -d`):
+When you clone this repo, cd into it, and start the container (`./setup.sh`, `.\setup.ps1`, or `docker compose up -d`):
 - **Prebuilt multi-arch Docker images (`linux/amd64` + `linux/arm64`)** are published automatically to GHCR (`ghcr.io/wiizzz786/avtloadly-patch:latest`), so setup takes ~5 seconds with automatic fallback to local source builds (`--build` / `-Build` to force building locally)
 - **`atvloadly`** starts on port **`5533`** (`http://<your-ip>:5533`)
 - **Your local self-hosted Anisette v3 server** auto-starts on port **`6969`** (`http://<your-ip>:6969`) — automatically wired into `atvloadly` (`http://127.0.0.1:6969`), dynamically capturing Apple's live `X-Apple-I-MD-RINFO` during provisioning, and ready to use in SideStore, iloader, or other apps on your network
