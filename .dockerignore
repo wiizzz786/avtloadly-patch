@@ -1,0 +1,8 @@
+.git
+.github
+.freebuff
+data
+dist-windows
+.env
+__pycache__
+*.pyc

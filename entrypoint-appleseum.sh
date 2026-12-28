@@ -10,11 +10,24 @@ EXPOSE="${EXPOSE_ANISETTE:-true}"
 
 mkdir -p /data/PlumeImpactor
 
-# Keep /data/appleseum-adi.log bounded across restarts (trim to last 500 lines if > 1 MB).
+# Keep /data/appleseum-adi.log bounded (trim to last 500 lines if > 1 MB).
+# Rewrite in place so running loggers keep writing to the same file.
 LOG_FILE="/data/appleseum-adi.log"
-if [ -f "${LOG_FILE}" ] && [ "$(wc -c < "${LOG_FILE}" 2>/dev/null || echo 0)" -gt 1048576 ]; then
-    tail -n 500 "${LOG_FILE}" > "${LOG_FILE}.tmp" 2>/dev/null && mv "${LOG_FILE}.tmp" "${LOG_FILE}" || true
-fi
+trim_log() {
+    if [ -f "${LOG_FILE}" ] && [ "$(wc -c < "${LOG_FILE}" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+        if tail -n 500 "${LOG_FILE}" > "${LOG_FILE}.tmp" 2>/dev/null; then
+            cat "${LOG_FILE}.tmp" > "${LOG_FILE}" || true
+        fi
+        rm -f "${LOG_FILE}.tmp"
+    fi
+}
+trim_log
+(
+    while true; do
+        sleep 3600
+        trim_log
+    done
+) &
 
 if [ -n "${EXTERNAL_URL}" ]; then
     CLEAN_URL="${EXTERNAL_URL%/}"
@@ -62,7 +75,8 @@ else
             fi
         elif [ -r /proc/net/tcp ]; then
             PORT_HEX=$(printf '%04X' "${PORT}")
-            if grep -qi ":${PORT_HEX} 00000000:0000 0A" /proc/net/tcp; then
+            # Accept 0.0.0.0 (EXPOSE_ANISETTE=true) and 127.0.0.1 (private).
+            if grep -qi ":${PORT_HEX} 00000000:0000 0A" /proc/net/tcp || grep -qi ":${PORT_HEX} 0100007F:[0-9A-F]* 0A" /proc/net/tcp; then
                 READY=1
                 break
             fi

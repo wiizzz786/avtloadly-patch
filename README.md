@@ -122,7 +122,11 @@ Run one command to check the whole setup:
 - **Linux / OpenWrt / macOS:** `./setup.sh --doctor`
 - **Windows (PowerShell):** `.\setup.ps1 -Doctor`
 
-It loads your `.env`, checks Docker, Avahi/mDNS, the `atvloadly` container, Web UI `/api/version`, Anisette `/health` (including private loopback mode), the live `rinfo` value, and the last 200 log lines for login or Anisette errors. It prints `[ OK ]`, `[FAIL]`, or `[WARN]` for each check, and exits with code 1 if a check fails.
+It loads your `.env`, checks Docker, Avahi/mDNS, the `atvloadly` container, Web UI `/api/version`, Anisette `/health` (including private loopback mode), the live `rinfo` value, and the last 200 log lines for login or Anisette errors. If `.env` sets `ANISETTE_URL`, it checks that external `/health` URL instead of the local port. It prints `[ OK ]`, `[FAIL]`, or `[WARN]` for each check, and exits with code 1 if a check fails.
+
+On macOS, `./setup.sh --native-mac --doctor` checks the installed native binaries, the LaunchAgent, and Anisette `/health` instead of Docker.
+
+Re-running `./setup.sh` or `.\setup.ps1` keeps extra keys you added to `.env` (for example `ANISETTE_URL` or `PLUMESIGN_MAX_RETRIES`). Setup only rewrites the keys it manages.
 
 ---
 

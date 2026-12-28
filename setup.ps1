@@ -32,6 +32,7 @@ if ($Doctor) {
     $webPort = $Port
     $aniPort = $AnisettePort
     $aniContainerPort = $AnisettePort
+    $externalAniUrl = ""
     $expose = if ($PrivateAnisette) { "false" } else { "true" }
     if (Test-Path $envFile) {
         foreach ($line in (Get-Content $envFile)) {
@@ -42,6 +43,7 @@ if ($Doctor) {
                 if ($k -eq "ANISETTE_HOST_PORT" -and -not $PSBoundParameters.ContainsKey("AnisettePort")) { $aniPort = [int]$v }
                 if ($k -eq "ANISETTE_PORT" -and -not $PSBoundParameters.ContainsKey("AnisettePort")) { $aniContainerPort = [int]$v }
                 if ($k -eq "EXPOSE_ANISETTE" -and -not $PSBoundParameters.ContainsKey("PrivateAnisette")) { $expose = $v }
+                if ($k -eq "ANISETTE_URL") { $externalAniUrl = $v }
             }
         }
     }
@@ -79,7 +81,12 @@ if ($Doctor) {
     }
 
     $healthBody = $null
-    if ($expose -eq "false") {
+    if ($externalAniUrl) {
+        $healthLabel = "Anisette /health (external URL: $externalAniUrl)"
+        try {
+            $healthBody = (Invoke-WebRequest -UseBasicParsing -Uri "$($externalAniUrl.TrimEnd('/'))/health" -TimeoutSec 3).Content
+        } catch { }
+    } elseif ($expose -eq "false") {
         $healthLabel = "Anisette /health (private loopback :$aniContainerPort)"
         $healthBody = (docker exec atvloadly sh -c "curl -sf http://127.0.0.1:${aniContainerPort}/health 2>/dev/null || wget -qO- http://127.0.0.1:${aniContainerPort}/health 2>/dev/null" 2>$null) -join ""
     } else {
@@ -207,6 +214,17 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 
 $composeFile = "docker-compose.desktop.yml"
 $expose = if ($PrivateAnisette) { "false" } else { "true" }
+$envPath = Join-Path $PSScriptRoot ".env"
+$managedKeys = @("COMPOSE_FILE", "HOST_IP", "ATVLOADLY_PORT", "ANISETTE_PORT", "ANISETTE_HOST_PORT", "EXPOSE_ANISETTE", "ATVLOADLY_DATA_DIR")
+$extraEnv = @()
+if (Test-Path $envPath) {
+    foreach ($line in (Get-Content $envPath)) {
+        if ($line -match '^\s*#') { $extraEnv += $line; continue }
+        if ($line -match '^\s*([^#=\s]+)\s*=') {
+            if ($managedKeys -notcontains $Matches[1]) { $extraEnv += $line }
+        }
+    }
+}
 @(
     "COMPOSE_FILE=$composeFile",
     "HOST_IP=$hostIp",
@@ -215,7 +233,7 @@ $expose = if ($PrivateAnisette) { "false" } else { "true" }
     "ANISETTE_HOST_PORT=$AnisettePort",
     "EXPOSE_ANISETTE=$expose",
     "ATVLOADLY_DATA_DIR=`"$DataDir`""
-) | Set-Content -Encoding ASCII (Join-Path $PSScriptRoot ".env")
+) + $extraEnv | Set-Content -Encoding ASCII $envPath
 
 Push-Location $PSScriptRoot
 try {

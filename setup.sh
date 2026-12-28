@@ -97,6 +97,8 @@ Options:
                           /Applications/atvloadly.app without Docker.
   --doctor                Run a self-test: Docker, Avahi/mDNS, ports, /health, live
                           rinfo, and recent error logs. Exits 1 if a check fails.
+                          With --native-mac: checks native macOS binaries, the
+                          LaunchAgent, and Anisette /health instead of Docker.
 EOF
       exit 0
       ;;
@@ -182,7 +184,17 @@ run_doctor() {
     bad "Web UI on port ${WEB_PORT} does not answer /api/version"
   fi
 
-  if [ "${EXPOSE_ANI}" = "false" ]; then
+  EXTERNAL_ANI_URL="${ANISETTE_URL:-}"
+  if [ -f .env ]; then
+    ENV_VAL="$(read_env_key ANISETTE_URL)"
+    if [ -n "${ENV_VAL}" ]; then
+      EXTERNAL_ANI_URL="${ENV_VAL}"
+    fi
+  fi
+  if [ -n "${EXTERNAL_ANI_URL}" ]; then
+    HEALTH="$(http_get "${EXTERNAL_ANI_URL%/}/health" 2>/dev/null || true)"
+    HEALTH_LABEL="Anisette /health (external URL: ${EXTERNAL_ANI_URL})"
+  elif [ "${EXPOSE_ANI}" = "false" ]; then
     HEALTH="$(docker exec atvloadly sh -c "curl -sf http://127.0.0.1:${ANI_CONTAINER_PORT}/health 2>/dev/null || wget -qO- http://127.0.0.1:${ANI_CONTAINER_PORT}/health 2>/dev/null" 2>/dev/null || true)"
     HEALTH_LABEL="Anisette /health (private loopback :${ANI_CONTAINER_PORT})"
   else
@@ -211,6 +223,57 @@ run_doctor() {
     printf '%s\n' "${ERRS}" | sed 's/^/         /'
   else
     ok "No recent login or Anisette errors in the last 200 log lines"
+  fi
+
+  echo ""
+  if [ "${FAIL}" -eq 0 ]; then
+    echo "Self-test passed."
+    exit 0
+  fi
+  echo "Self-test failed: ${FAIL} problem(s) found."
+  exit 1
+}
+
+run_native_doctor() {
+  FAIL=0
+  ok()  { echo "  [ OK ] $1"; }
+  bad() { echo "  [FAIL] $1"; FAIL=$((FAIL + 1)); }
+
+  if [ -f .env ]; then
+    if [ "${ANI_PORT_SET}" = "false" ]; then
+      ENV_VAL="$(read_env_key ANISETTE_HOST_PORT)"
+      [ -n "${ENV_VAL}" ] && ANI_PORT="${ENV_VAL}"
+    fi
+  fi
+
+  echo "==> atvloadly native macOS self-test (--doctor)"
+
+  APP_BIN_DIR="/Applications/atvloadly.app/Contents/Resources/bin"
+  for bin in "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.real" "${HOME}/.local/bin/appleseum-anisette"; do
+    if [ -x "${bin}" ]; then
+      ok "Executable found: ${bin}"
+    else
+      bad "Missing executable: ${bin} (run ./setup.sh --native-mac)"
+    fi
+  done
+
+  if launchctl list 2>/dev/null | grep -q com.appleseum.anisette; then
+    ok "LaunchAgent com.appleseum.anisette is loaded"
+  else
+    bad "LaunchAgent com.appleseum.anisette is not loaded (run ./setup.sh --native-mac)"
+  fi
+
+  HEALTH="$(http_get "http://127.0.0.1:${ANI_PORT}/health" 2>/dev/null || true)"
+  if [ -n "${HEALTH}" ]; then
+    ok "Anisette /health on port ${ANI_PORT}: ${HEALTH}"
+    RINFO="$(printf '%s' "${HEALTH}" | sed -n 's/.*"rinfo"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*\)".*/\1/p')"
+    if [ -n "${RINFO}" ]; then
+      ok "Live rinfo: ${RINFO}"
+    else
+      bad "No live rinfo value in the /health response"
+    fi
+  else
+    bad "Anisette /health on port ${ANI_PORT} does not answer"
   fi
 
   echo ""
@@ -353,6 +416,9 @@ EOF
     echo "  LAN Anisette URL (SideStore/other apps): http://${HOST_IP}:${ANI_PORT}"
   fi
   echo "=================================================================="
+  if [ "${DOCTOR}" = "true" ]; then
+    run_native_doctor
+  fi
   exit 0
 fi
 
@@ -416,7 +482,22 @@ esac
   else
     echo "ATVLOADLY_DATA_DIR=\"./data\""
   fi
-} > .env
+} > .env.new
+if [ -f .env ]; then
+  # Keep extra keys the user added (ANISETTE_URL, PLUMESIGN_MAX_RETRIES, ...).
+  awk '
+    BEGIN { n = split("COMPOSE_FILE HOST_IP ATVLOADLY_PORT ANISETTE_PORT ANISETTE_HOST_PORT EXPOSE_ANISETTE ATVLOADLY_DATA_DIR", keys, " "); for (i = 1; i <= n; i++) managed[keys[i]] = 1 }
+    /^[[:space:]]*#/ { print; next }
+    /^[[:space:]]*$/ { next }
+    {
+      key = $0
+      sub(/=.*/, "", key)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+      if (!(key in managed)) print
+    }
+  ' .env >> .env.new
+fi
+mv .env.new .env
 
 echo "==> Platform: ${PLATFORM} (${COMPOSE_FILE})"
 if [ "${FORCE_BUILD}" = "true" ]; then

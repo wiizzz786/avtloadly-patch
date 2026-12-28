@@ -182,19 +182,28 @@ func main() {
 
 	stdinReader := bufio.NewReader(os.Stdin)
 	var passwordLine string
+	passwordEOF := false
 	if !hasPassFlag {
 		line, err := stdinReader.ReadString('\n')
 		if err != nil && len(line) == 0 {
 			passthrough(realBin, os.Args[1:])
 		}
+		if err != nil {
+			passwordEOF = true
+		}
 		passwordLine = line
+		// A password sent without a trailing newline would make the child wait.
+		if !strings.HasSuffix(passwordLine, "\n") {
+			passwordLine += "\n"
+		}
 	}
 
 	var activeMu sync.Mutex
 	var activeStdin io.WriteCloser
 	var activeProc *os.Process
 	cancelled := false
-	stdinEOF := false
+	cancelCode := 130
+	stdinEOF := passwordEOF
 	interactiveCh := make(chan struct{}, 1)
 
 	sigCh := make(chan os.Signal, 2)
@@ -204,6 +213,9 @@ func main() {
 			activeMu.Lock()
 			already := cancelled
 			cancelled = true
+			if sig == syscall.SIGTERM {
+				cancelCode = 143
+			}
 			p := activeProc
 			activeMu.Unlock()
 			if p != nil {
@@ -249,8 +261,9 @@ func main() {
 	for attempt := 1; attempt <= limit; attempt++ {
 		activeMu.Lock()
 		if cancelled {
+			code := cancelCode
 			activeMu.Unlock()
-			os.Exit(130)
+			os.Exit(code)
 		}
 		activeMu.Unlock()
 
@@ -386,7 +399,7 @@ func main() {
 			strings.Contains(combined, "timed out")
 		fatal := isFatalAuthError(combined)
 
-		if !wasCancelled && !streaming && waitErr != nil && fatal && (is29004 || isTransient) {
+		if !wasCancelled && !streaming && waitErr != nil && fatal {
 			logRetry("attempt %d/%d hit lock or rate-limit error; not retrying", attempt, limit)
 		}
 
