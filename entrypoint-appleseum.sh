@@ -8,6 +8,14 @@ DISPLAY_HOST="${HOST_IP:-<your-server-ip>}"
 EXTERNAL_URL="${ANISETTE_URL:-}"
 EXPOSE="${EXPOSE_ANISETTE:-true}"
 
+mkdir -p /data/PlumeImpactor
+
+# Keep /data/appleseum-adi.log bounded across restarts (trim to last 500 lines if > 1 MB).
+LOG_FILE="/data/appleseum-adi.log"
+if [ -f "${LOG_FILE}" ] && [ "$(wc -c < "${LOG_FILE}" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+    tail -n 500 "${LOG_FILE}" > "${LOG_FILE}.tmp" 2>/dev/null && mv "${LOG_FILE}.tmp" "${LOG_FILE}" || true
+fi
+
 if [ -n "${EXTERNAL_URL}" ]; then
     CLEAN_URL="${EXTERNAL_URL%/}"
     TARGET_ANISETTE_URL="${CLEAN_URL}"
@@ -21,14 +29,26 @@ else
     TARGET_ANISETTE_URL="http://127.0.0.1:${PORT}"
     export PLUME_GSA_URL="${PLUME_GSA_URL:-http://127.0.0.1:${PORT}/grandslam/GsService2}"
 
-    # Watchdog: restart appleseum-anisette if it exits, without restarting the container.
+    # Watchdog: restart appleseum-anisette if it exits, with backoff (1s -> 30s)
+    # so a port conflict cannot spin CPU or fill disk. Resets to 1s after 10s uptime.
     (
         set +e
+        BACKOFF=1
         while true; do
-            LISTEN_ADDR="${BIND_ADDR}" /usr/local/bin/appleseum-anisette >>/data/appleseum-adi.log 2>&1
+            START_TS="$(date +%s)"
+            LISTEN_ADDR="${BIND_ADDR}" /usr/local/bin/appleseum-anisette >>"${LOG_FILE}" 2>&1
             RC=$?
-            echo "$(date -u '+%Y/%m/%d %H:%M:%S') entrypoint: appleseum-anisette exited (code ${RC}); restarting in 1s" >>/data/appleseum-adi.log
-            sleep 1
+            END_TS="$(date +%s)"
+            UPTIME=$((END_TS - START_TS))
+            if [ "${UPTIME}" -ge 10 ]; then
+                BACKOFF=1
+            fi
+            echo "$(date -u '+%Y/%m/%d %H:%M:%S') entrypoint: appleseum-anisette exited (code ${RC}, uptime ${UPTIME}s); restarting in ${BACKOFF}s" >>"${LOG_FILE}"
+            sleep "${BACKOFF}"
+            if [ "${UPTIME}" -lt 10 ]; then
+                BACKOFF=$((BACKOFF * 2))
+                [ "${BACKOFF}" -gt 30 ] && BACKOFF=30
+            fi
         done
     ) &
 
@@ -50,12 +70,11 @@ else
         sleep 0.1
     done
     if [ "${READY}" != "1" ]; then
-        echo "WARNING: embedded appleseum-anisette did not become ready on ${BIND_ADDR} (watchdog keeps restarting it; check /data/appleseum-adi.log)" >&2
+        echo "WARNING: embedded appleseum-anisette did not become ready on ${BIND_ADDR} (watchdog keeps restarting it; check ${LOG_FILE})" >&2
     fi
 fi
 
 # Auto-configure atvloadly's Anisette URL
-mkdir -p /data/PlumeImpactor
 if [ "${FORCE_LOCAL_ANISETTE:-true}" = "true" ] || [ ! -f /data/PlumeImpactor/anisette.json ]; then
     printf '{\n  "url": "%s"\n}\n' "${TARGET_ANISETTE_URL}" > /data/PlumeImpactor/anisette.json
 fi

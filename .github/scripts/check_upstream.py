@@ -89,7 +89,14 @@ def main() -> int:
         m = re.search(r"ARG PLUME_REF=([^\s]+)", dockerfile)
         current = m.group(1) if m else ""
         if current and current != plume_tag:
-            for rel in ("Dockerfile", "setup.sh", "setup.ps1", "README.md"):
+            for rel in (
+                "Dockerfile",
+                "setup.sh",
+                "setup.ps1",
+                "README.md",
+                ".github/workflows/native-release.yml",
+                ".github/workflows/ci.yml",
+            ):
                 changed |= replace_in_file(rel, re.escape(current), plume_tag, current, plume_tag)
         else:
             print(f"PlumeImpactor up to date: {current or 'unknown'}")

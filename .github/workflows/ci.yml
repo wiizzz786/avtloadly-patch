@@ -1,0 +1,71 @@
+name: CI Checks & Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  APPLESEUM_REF: c5d2c8456046107ef96c3994c0e83f667aa6f47c
+  PLUME_REF: v2.7.1-patch.24
+
+jobs:
+  checks:
+    name: Lint, Patch Dry-Run & Go Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Syntax check shell and Python scripts
+        run: |
+          sh -n entrypoint-appleseum.sh
+          sh -n setup.sh
+          python3 -m py_compile apply-v4.py .github/scripts/check_upstream.py
+
+      - name: Validate Docker Compose configurations
+        run: |
+          for f in docker-compose.yml docker-compose.openwrt.yml docker-compose.desktop.yml; do
+            docker compose -f "$f" config -q
+            docker compose -f "$f" --profile standalone-anisette config -q
+          done
+
+      - name: Verify apply-v4.py applies cleanly and is idempotent
+        run: |
+          WORK="${RUNNER_TEMP}/plume-ci"
+          rm -rf "$WORK"
+          git clone --depth 1 --branch "${PLUME_REF}" https://github.com/bitxeno/PlumeImpactor "$WORK"
+          python3 apply-v4.py "$WORK"
+          # Second run must succeed and skip all already-applied changes
+          OUT="$(python3 apply-v4.py "$WORK")"
+          echo "$OUT"
+          echo "$OUT" | grep -q "0 change(s) applied"
+
+      - name: Run go vet and unit tests
+        run: |
+          WORK="${RUNNER_TEMP}/appleseum-ci"
+          rm -rf "$WORK"
+          git init "$WORK"
+          git -C "$WORK" remote add origin https://github.com/hyperion-cs/appleseum.git
+          git -C "$WORK" fetch --depth 1 origin "${APPLESEUM_REF}"
+          git -C "$WORK" checkout --detach FETCH_HEAD
+          mkdir -p "$WORK/applekit/cmd/anisette-v3" "$WORK/applekit/cmd/plumesign-wrapper"
+          cp appleseum-anisette/main.go appleseum-anisette/main_test.go "$WORK/applekit/cmd/anisette-v3/"
+          cp plumesign-wrapper/main.go plumesign-wrapper/main_test.go "$WORK/applekit/cmd/plumesign-wrapper/"
+          cd "$WORK/applekit"
+          go vet ./cmd/anisette-v3 ./cmd/plumesign-wrapper
+          go test -v ./cmd/anisette-v3 ./cmd/plumesign-wrapper

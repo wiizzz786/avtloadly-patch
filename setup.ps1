@@ -8,11 +8,13 @@
   .\setup.ps1 -PrivateAnisette
   .\setup.ps1 -DataDir "C:\atvloadly\data" -ResetAnisette
   .\setup.ps1 -NativeBuild
+  .\setup.ps1 -Doctor
 #>
 param(
     [switch]$PrivateAnisette,
     [switch]$Build,
     [switch]$NativeBuild,
+    [switch]$Doctor,
     [string]$DataDir = "./data",
     [int]$Port = 5533,
     [int]$AnisettePort = 6969,
@@ -20,6 +22,102 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($Doctor) {
+    $fail = 0
+    function Write-Ok($msg)   { Write-Host "  [ OK ] $msg" }
+    function Write-Fail($msg) { Write-Host "  [FAIL] $msg"; $script:fail++ }
+
+    $envFile = Join-Path $PSScriptRoot ".env"
+    $webPort = $Port
+    $aniPort = $AnisettePort
+    $aniContainerPort = $AnisettePort
+    $expose = if ($PrivateAnisette) { "false" } else { "true" }
+    if (Test-Path $envFile) {
+        foreach ($line in (Get-Content $envFile)) {
+            if ($line -match '^([^#=]+)=(.*)$') {
+                $k = $Matches[1].Trim()
+                $v = $Matches[2].Trim().Trim('"').Trim("'")
+                if ($k -eq "ATVLOADLY_PORT" -and -not $PSBoundParameters.ContainsKey("Port")) { $webPort = [int]$v }
+                if ($k -eq "ANISETTE_HOST_PORT" -and -not $PSBoundParameters.ContainsKey("AnisettePort")) { $aniPort = [int]$v }
+                if ($k -eq "ANISETTE_PORT" -and -not $PSBoundParameters.ContainsKey("AnisettePort")) { $aniContainerPort = [int]$v }
+                if ($k -eq "EXPOSE_ANISETTE" -and -not $PSBoundParameters.ContainsKey("PrivateAnisette")) { $expose = $v }
+            }
+        }
+    }
+
+    Write-Host "==> atvloadly self-test (-Doctor)"
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+
+    if ((Get-Command docker -ErrorAction SilentlyContinue) -and (docker info *> $null; $LASTEXITCODE -eq 0)) {
+        Write-Ok "Docker engine is running"
+    } else {
+        Write-Fail "Docker engine is not reachable (start Docker Desktop first)"
+    }
+
+    if ((Get-Command docker -ErrorAction SilentlyContinue) -and (docker compose version *> $null; $LASTEXITCODE -eq 0)) {
+        Write-Ok "Docker Compose is available"
+    } else {
+        Write-Fail "Docker Compose is not available"
+    }
+
+    Write-Host "  [SKIP] Avahi/mDNS is not used with Docker Desktop (add Apple TV by IP)"
+
+    $running = (docker ps --format "{{.Names}}" 2>$null) -contains "atvloadly"
+    if ($running) {
+        Write-Ok "Container 'atvloadly' is running"
+    } else {
+        Write-Fail "Container 'atvloadly' is not running (run .\setup.ps1)"
+    }
+
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:${webPort}/api/version" -TimeoutSec 3 | Out-Null
+        Write-Ok "Web UI port $webPort answers /api/version"
+    } catch {
+        Write-Fail "Web UI on port $webPort does not answer /api/version"
+    }
+
+    $healthBody = $null
+    if ($expose -eq "false") {
+        $healthLabel = "Anisette /health (private loopback :$aniContainerPort)"
+        $healthBody = (docker exec atvloadly sh -c "curl -sf http://127.0.0.1:${aniContainerPort}/health 2>/dev/null || wget -qO- http://127.0.0.1:${aniContainerPort}/health 2>/dev/null" 2>$null) -join ""
+    } else {
+        $healthLabel = "Anisette /health on port $aniPort"
+        try {
+            $healthBody = (Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:${aniPort}/health" -TimeoutSec 3).Content
+        } catch { }
+    }
+    if ($healthBody) {
+        Write-Ok "${healthLabel}: $($healthBody.Trim())"
+        if ($healthBody -match '"rinfo"\s*:\s*"(\d+)"') {
+            Write-Ok "Live rinfo: $($Matches[1])"
+        } else {
+            Write-Fail "No live rinfo value in the /health response"
+        }
+    } else {
+        Write-Fail "$healthLabel does not answer"
+    }
+
+    $logs = docker exec atvloadly sh -c "tail -n 200 /data/appleseum-adi.log 2>/dev/null" 2>$null
+    if (-not $logs) { $logs = docker logs --tail 200 atvloadly 2>&1 }
+    $errs = $logs | Select-String -Pattern '-29004|-20209|-22406|-20970|-36607|not retrying|exited \(code' | Select-Object -Last 5
+    if ($errs) {
+        Write-Host "  [WARN] Recent error log lines:"
+        foreach ($e in $errs) { Write-Host "         $($e.Line)" }
+    } else {
+        Write-Ok "No recent login or Anisette errors in the last 200 log lines"
+    }
+
+    $ErrorActionPreference = $prevPref
+    Write-Host ""
+    if ($fail -eq 0) {
+        Write-Host "Self-test passed."
+        exit 0
+    }
+    Write-Host "Self-test failed: $fail problem(s) found."
+    exit 1
+}
 
 # Detect LAN IPv4 address for the startup banner
 $hostIp = "127.0.0.1"

@@ -45,5 +45,5 @@ jobs:
           body: |
             An upstream release was detected by the scheduled check.
 
-            This PR updates the version pins in `Dockerfile`, `setup.sh`, `setup.ps1`, and `README.md`.
+            This PR updates the version pins in `Dockerfile`, `setup.sh`, `setup.ps1`, `README.md`, and CI/release workflows.
             The Docker build workflow runs on this PR to test the new versions.

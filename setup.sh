@@ -13,11 +13,15 @@
 set -eu
 
 EXPOSE_ANI=true
+EXPOSE_SET=false
 NATIVE_MAC=false
 FORCE_BUILD=false
 DATA_DIR=""
 WEB_PORT="${ATVLOADLY_PORT:-5533}"
+WEB_PORT_SET=false
 ANI_PORT="${ANISETTE_HOST_PORT:-6969}"
+ANI_PORT_SET=false
+ANI_CONTAINER_PORT="${ANISETTE_PORT:-6969}"
 CLEAR_OLD_ANISETTE=false
 PLATFORM_OVERRIDE=""
 DOCTOR=false
@@ -26,10 +30,12 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --selfhosted-anisette)
       EXPOSE_ANI=true
+      EXPOSE_SET=true
       shift
       ;;
     --private-anisette)
       EXPOSE_ANI=false
+      EXPOSE_SET=true
       shift
       ;;
     --build)
@@ -50,10 +56,13 @@ while [ $# -gt 0 ]; do
       ;;
     --port)
       WEB_PORT="$2"
+      WEB_PORT_SET=true
       shift 2
       ;;
     --anisette-port)
       ANI_PORT="$2"
+      ANI_CONTAINER_PORT="$2"
+      ANI_PORT_SET=true
       shift 2
       ;;
     --reset-anisette)
@@ -108,19 +117,41 @@ http_get() {
   fi
 }
 
+read_env_key() {
+  [ -f .env ] || return 0
+  awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); gsub(/^["'\'']|["'\'']$/, ""); print; exit }' .env 2>/dev/null || true
+}
+
 run_doctor() {
   FAIL=0
   ok()  { echo "  [ OK ] $1"; }
   bad() { echo "  [FAIL] $1"; FAIL=$((FAIL + 1)); }
 
+  if [ -f .env ]; then
+    if [ "${WEB_PORT_SET}" = "false" ]; then
+      ENV_VAL="$(read_env_key ATVLOADLY_PORT)"
+      [ -n "${ENV_VAL}" ] && WEB_PORT="${ENV_VAL}"
+    fi
+    if [ "${ANI_PORT_SET}" = "false" ]; then
+      ENV_VAL="$(read_env_key ANISETTE_HOST_PORT)"
+      [ -n "${ENV_VAL}" ] && ANI_PORT="${ENV_VAL}"
+      ENV_VAL="$(read_env_key ANISETTE_PORT)"
+      [ -n "${ENV_VAL}" ] && ANI_CONTAINER_PORT="${ENV_VAL}"
+    fi
+    if [ "${EXPOSE_SET}" = "false" ]; then
+      ENV_VAL="$(read_env_key EXPOSE_ANISETTE)"
+      [ -n "${ENV_VAL}" ] && EXPOSE_ANI="${ENV_VAL}"
+    fi
+  fi
+
   echo "==> atvloadly self-test (--doctor)"
 
-  if docker info >/dev/null 2>&1; then
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     ok "Docker engine is running"
   else
-    bad "Docker engine is not reachable (start Docker first)"
+    bad "Docker engine is not reachable (install/start Docker first)"
   fi
-  if docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1; then
+  if command -v docker >/dev/null 2>&1 && (docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1); then
     ok "Docker Compose is available"
   else
     bad "Docker Compose is not available"
@@ -139,7 +170,7 @@ run_doctor() {
       ;;
   esac
 
-  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx atvloadly; then
+  if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx atvloadly; then
     ok "Container 'atvloadly' is running"
   else
     bad "Container 'atvloadly' is not running (run ./setup.sh)"
@@ -151,9 +182,15 @@ run_doctor() {
     bad "Web UI on port ${WEB_PORT} does not answer /api/version"
   fi
 
-  HEALTH="$(http_get "http://127.0.0.1:${ANI_PORT}/health" 2>/dev/null || true)"
+  if [ "${EXPOSE_ANI}" = "false" ]; then
+    HEALTH="$(docker exec atvloadly sh -c "curl -sf http://127.0.0.1:${ANI_CONTAINER_PORT}/health 2>/dev/null || wget -qO- http://127.0.0.1:${ANI_CONTAINER_PORT}/health 2>/dev/null" 2>/dev/null || true)"
+    HEALTH_LABEL="Anisette /health (private loopback :${ANI_CONTAINER_PORT})"
+  else
+    HEALTH="$(http_get "http://127.0.0.1:${ANI_PORT}/health" 2>/dev/null || true)"
+    HEALTH_LABEL="Anisette /health on port ${ANI_PORT}"
+  fi
   if [ -n "${HEALTH}" ]; then
-    ok "Anisette /health on port ${ANI_PORT}: ${HEALTH}"
+    ok "${HEALTH_LABEL}: ${HEALTH}"
     RINFO="$(printf '%s' "${HEALTH}" | sed -n 's/.*"rinfo"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*\)".*/\1/p')"
     if [ -n "${RINFO}" ]; then
       ok "Live rinfo: ${RINFO}"
@@ -161,7 +198,7 @@ run_doctor() {
       bad "No live rinfo value in the /health response"
     fi
   else
-    bad "Anisette /health on port ${ANI_PORT} does not answer"
+    bad "${HEALTH_LABEL} does not answer"
   fi
 
   LOGS="$(docker exec atvloadly sh -c 'tail -n 200 /data/appleseum-adi.log 2>/dev/null' 2>/dev/null || true)"
@@ -286,6 +323,11 @@ if [ "${NATIVE_MAC}" = "true" ]; then
   mkdir -p "${HOME}/.local/bin" "${HOME}/Library/LaunchAgents"
   cp "${OUT}/appleseum-anisette" "${HOME}/.local/bin/appleseum-anisette"
   chmod +x "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.real" "${HOME}/.local/bin/appleseum-anisette"
+  # Strip quarantine flags and ad-hoc sign binaries so Apple Silicon AMFI allows execution.
+  xattr -d com.apple.quarantine "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.real" "${HOME}/.local/bin/appleseum-anisette" 2>/dev/null || true
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --force --sign - "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.real" "${HOME}/.local/bin/appleseum-anisette"
+  fi
 
   BIND_HOST="0.0.0.0"
   [ "${EXPOSE_ANI}" = "false" ] && BIND_HOST="127.0.0.1"
@@ -325,6 +367,11 @@ if ! command -v docker >/dev/null 2>&1; then
     fi
   done
 fi
+
+if [ "${DOCTOR}" = "true" ]; then
+  run_doctor
+fi
+
 command -v docker >/dev/null 2>&1 || { echo "Error: docker is not installed." >&2; exit 1; }
 if docker compose version >/dev/null 2>&1; then
   COMPOSE="docker compose"
@@ -356,10 +403,6 @@ case "${PLATFORM}" in
     fi
     ;;
 esac
-
-if [ "${DOCTOR}" = "true" ]; then
-  run_doctor
-fi
 
 {
   echo "COMPOSE_FILE=${COMPOSE_FILE}"

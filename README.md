@@ -116,19 +116,19 @@ Places `dist-windows\appleseum-anisette.exe`, `dist-windows\plumesign.exe`, and 
 
 ---
 
-## Self-Test (`--doctor`)
+## Self-Test (`--doctor` / `-Doctor`)
 
 Run one command to check the whole setup:
-```sh
-./setup.sh --doctor
-```
-It checks Docker, Avahi/mDNS, the `atvloadly` container, ports `5533`/`6969`, `/health`, the live `rinfo` value, and the last 200 log lines for login or Anisette errors. It prints `[ OK ]`, `[FAIL]`, or `[WARN]` for each check, and exits with code 1 if a check fails.
+- **Linux / OpenWrt / macOS:** `./setup.sh --doctor`
+- **Windows (PowerShell):** `.\setup.ps1 -Doctor`
+
+It loads your `.env`, checks Docker, Avahi/mDNS, the `atvloadly` container, Web UI `/api/version`, Anisette `/health` (including private loopback mode), the live `rinfo` value, and the last 200 log lines for login or Anisette errors. It prints `[ OK ]`, `[FAIL]`, or `[WARN]` for each check, and exits with code 1 if a check fails.
 
 ---
 
 ## Built-in Recovery and Retries
 
-- **Anisette watchdog:** `entrypoint-appleseum.sh` restarts `appleseum-anisette` after 1 second if it exits. The container keeps running, and each restart is logged in `/data/appleseum-adi.log`.
+- **Anisette watchdog:** `entrypoint-appleseum.sh` restarts `appleseum-anisette` with exponential backoff (`1s` → `30s`, resetting after 10s uptime) if it exits, and caps `/data/appleseum-adi.log` on boot so logs never fill up disk. The container keeps running, and each restart is logged.
 - **Gentler `-29004` backoff:** the wrapper retries up to 12 times with delays of 300 ms, 600 ms, 1.2 s, then 2 s (plus a little random jitter). It stops at once on account lock (`-20209`) or rate-limit (`429`/`too many requests`) errors, so Apple does not cool down the IP or account.
 
 ---

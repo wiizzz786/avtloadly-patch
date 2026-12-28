@@ -79,17 +79,30 @@ jobs:
           cargo build -p plumesign --release
           cp "target/release/plumesign${{ matrix.ext }}" "${GITHUB_WORKSPACE}/dist/plumesign.real${{ matrix.ext }}"
 
-      - name: Package binaries
+      - name: Ad-hoc sign macOS binaries
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          codesign --force --sign - dist/appleseum-anisette dist/plumesign dist/plumesign.real
+          codesign --verify --verbose dist/appleseum-anisette dist/plumesign dist/plumesign.real
+
+      - name: Package binaries (macOS)
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
           ls -l dist
-          if [ "${{ matrix.ext }}" = ".exe" ]; then
-            (cd dist && powershell -NoProfile -Command "Compress-Archive -Path * -DestinationPath '${GITHUB_WORKSPACE}/${{ matrix.archive }}' -Force")
-          else
-            tar -czf "${{ matrix.archive }}" -C dist .
-          fi
+          tar -czf "${{ matrix.archive }}" -C dist .
           ls -l "${{ matrix.archive }}"
+
+      - name: Package binaries (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-ChildItem dist
+          Compress-Archive -Path "dist\*" -DestinationPath "${{ matrix.archive }}" -Force
+          Get-Item "${{ matrix.archive }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
