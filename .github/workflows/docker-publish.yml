@@ -70,7 +70,7 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Compute lowercase image name
         id: img
@@ -120,7 +120,7 @@ jobs:
 
       - name: Upload digest
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: digests-${{ matrix.target }}-${{ matrix.arch }}
           path: /tmp/digests/*
@@ -151,7 +151,7 @@ jobs:
           echo "name=${REGISTRY}/${REPO_LOWER}${{ matrix.suffix }}" >> "${GITHUB_OUTPUT}"
 
       - name: Download digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: /tmp/digests
           pattern: digests-${{ matrix.target }}-*

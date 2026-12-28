@@ -12,41 +12,110 @@ permissions:
 env:
   APPLESEUM_REF: c5d2c8456046107ef96c3994c0e83f667aa6f47c
   PLUME_REF: v2.7.1-patch.24
+  # Skip emitting huge unused debug symbols in CI (binary is built with strip = "symbols")
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
 
 jobs:
-  build:
-    name: Build ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macos-intel
-            os: macos-15-intel
-            ext: ""
-            archive: native-macos-intel.tar.gz
-          - name: macos-arm64
-            os: macos-latest
-            ext: ""
-            archive: native-macos-arm64.tar.gz
-          - name: windows-x64
-            os: windows-latest
-            ext: ".exe"
-            archive: native-windows-x64.zip
+  build-macos:
+    name: Build macOS (arm64 + intel)
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "stable"
+          cache: false
+
+      - name: Set up Rust (macOS targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Set up macOS cross-compilation SDK
+        uses: ShintoKosei/macos-cross-action/actions/setup@v1
+        with:
+          accept-apple-sdk-license: "true"
+          deployment-target: "10.13"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build Go binaries for macOS (arm64 & intel)
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/appleseum"
+          rm -rf "$WORK"
+          git init "$WORK"
+          git -C "$WORK" remote add origin https://github.com/hyperion-cs/appleseum.git
+          git -C "$WORK" fetch --depth 1 origin "${APPLESEUM_REF}"
+          git -C "$WORK" checkout --detach FETCH_HEAD
+          mkdir -p "$WORK/applekit/cmd/anisette-v3" "$WORK/applekit/cmd/plumesign-wrapper" dist-arm64 dist-intel
+          cp appleseum-anisette/main.go "$WORK/applekit/cmd/anisette-v3/main.go"
+          cp plumesign-wrapper/main.go "$WORK/applekit/cmd/plumesign-wrapper/main.go"
+          cd "$WORK/applekit"
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/dist-arm64/appleseum-anisette" ./cmd/anisette-v3
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/dist-arm64/plumesign" ./cmd/plumesign-wrapper
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/dist-intel/appleseum-anisette" ./cmd/anisette-v3
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/dist-intel/plumesign" ./cmd/plumesign-wrapper
+
+      - name: Build patched plumesign for macOS (arm64 & intel)
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/plume"
+          rm -rf "$WORK"
+          git clone --depth 1 --branch "${PLUME_REF}" https://github.com/bitxeno/PlumeImpactor "$WORK"
+          python3 apply-v4.py "$WORK"
+          cd "$WORK"
+          cargo build -p plumesign --release --target aarch64-apple-darwin
+          cargo build -p plumesign --release --target x86_64-apple-darwin
+          cp target/aarch64-apple-darwin/release/plumesign "${GITHUB_WORKSPACE}/dist-arm64/plumesign.real"
+          cp target/x86_64-apple-darwin/release/plumesign "${GITHUB_WORKSPACE}/dist-intel/plumesign.real"
+
+      - name: Package macOS archives
+        run: |
+          set -euo pipefail
+          chmod +x dist-arm64/* dist-intel/*
+          tar -czf native-macos-arm64.tar.gz -C dist-arm64 .
+          tar -czf native-macos-intel.tar.gz -C dist-intel .
+          ls -lh native-macos-arm64.tar.gz native-macos-intel.tar.gz
+
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: native-macos-arm64.tar.gz
+          if-no-files-found: error
+
+      - name: Upload macOS intel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-intel
+          path: native-macos-intel.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build windows-x64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "stable"
+          cache: false
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -64,8 +133,8 @@ jobs:
           cp appleseum-anisette/main.go "$WORK/applekit/cmd/anisette-v3/main.go"
           cp plumesign-wrapper/main.go "$WORK/applekit/cmd/plumesign-wrapper/main.go"
           cd "$WORK/applekit"
-          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/dist/appleseum-anisette${{ matrix.ext }}" ./cmd/anisette-v3
-          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/dist/plumesign${{ matrix.ext }}" ./cmd/plumesign-wrapper
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/dist/appleseum-anisette.exe" ./cmd/anisette-v3
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/dist/plumesign.exe" ./cmd/plumesign-wrapper
 
       - name: Build patched plumesign (Rust)
         shell: bash
@@ -77,55 +146,37 @@ jobs:
           python3 apply-v4.py "$WORK"
           cd "$WORK"
           cargo build -p plumesign --release
-          cp "target/release/plumesign${{ matrix.ext }}" "${GITHUB_WORKSPACE}/dist/plumesign.real${{ matrix.ext }}"
+          cp target/release/plumesign.exe "${GITHUB_WORKSPACE}/dist/plumesign.real.exe"
 
-      - name: Ad-hoc sign macOS binaries
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          codesign --force --sign - dist/appleseum-anisette dist/plumesign dist/plumesign.real
-          codesign --verify --verbose dist/appleseum-anisette dist/plumesign dist/plumesign.real
-
-      - name: Package binaries (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          ls -l dist
-          tar -czf "${{ matrix.archive }}" -C dist .
-          ls -l "${{ matrix.archive }}"
-
-      - name: Package binaries (Windows)
-        if: runner.os == 'Windows'
+      - name: Package Windows archive
         shell: pwsh
         run: |
           Get-ChildItem dist
-          Compress-Archive -Path "dist\*" -DestinationPath "${{ matrix.archive }}" -Force
-          Get-Item "${{ matrix.archive }}"
+          Compress-Archive -Path "dist\*" -DestinationPath "native-windows-x64.zip" -Force
+          Get-Item native-windows-x64.zip
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.name }}
-          path: ${{ matrix.archive }}
+          name: windows-x64
+          path: native-windows-x64.zip
           if-no-files-found: error
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build-macos, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release
           pattern: "*"
           merge-multiple: true
 
       - name: List release files
-        run: ls -l release
+        run: ls -lh release
 
       - name: Create release
         uses: softprops/action-gh-release@v2
