@@ -73,6 +73,18 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Determine patch release version
+        id: ver
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VER="${GITHUB_REF_NAME}"
+          else
+            VER="$(git describe --tags --abbrev=0 2>/dev/null || echo v1.1.0)"
+          fi
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
 
       - name: Compute lowercase image name
         id: img
@@ -108,6 +120,8 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           platforms: ${{ matrix.platform }}
+          build-args: |
+            PATCH_VERSION=${{ steps.ver.outputs.version }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: ${{ github.event_name != 'pull_request' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', steps.img.outputs.name) || 'type=cacheonly' }}
           cache-from: type=gha,scope=${{ matrix.target }}-${{ matrix.arch }}

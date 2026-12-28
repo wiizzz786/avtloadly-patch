@@ -112,7 +112,7 @@ patch("web/static/src/page/layout.vue", [
               <div class="mt-1 text-lg font-semibold">{{ buildDate }}</div>
             </div>
           </div>
-          <div class="w-full max-w-md rounded-2xl border border-base-300 bg-base-100/70 px-4 py-3 text-left text-xs text-base-content/75 space-y-1.5 backdrop-blur">
+          <div class="w-full max-w-md rounded-2xl border border-base-300 bg-base-100/80 px-4 py-3 text-left text-xs text-base-content/75 space-y-1.5">
             <div>
               <span class="font-semibold">Original app:</span>
               <a href="https://github.com/bitxeno/atvloadly" target="_blank" class="link link-hover">bitxeno/atvloadly</a>
@@ -147,7 +147,19 @@ patch("web/static/src/page/account/index.vue", [
     ),
 ])
 
-# 5. Update user-facing "atvloadly" text in locales/*.json (preserve URLs & keys)
+# 5. Point built-in release update checker to wiizzz786/avtloadly-patch
+patch("internal/release/release.go", [
+    (
+        'const Repo = "bitxeno/atvloadly"',
+        'const Repo = "wiizzz786/avtloadly-patch"',
+    ),
+    (
+        'log.Infof("A new atvloadly release is available: %s (running %s)", info.Latest, info.Current)',
+        'log.Infof("A new avtloadly-patch release is available: %s (running %s)", info.Latest, info.Current)',
+    ),
+])
+
+# 6. Update user-facing "atvloadly" text in locales/*.json (preserve URLs & keys)
 URL_RE = re.compile(r"https?://\S+")
 
 

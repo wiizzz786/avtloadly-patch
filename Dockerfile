@@ -26,12 +26,13 @@ RUN python3 /tmp/patch-ui.py /src && \
 # Stage 3: Build rebranded avtloadly-patch Go server binary (Debian glibc matches Ubuntu 22.04 target)
 FROM golang:bookworm AS atv-builder
 ARG ATVLOADLY_REF=v0.9.6
+ARG PATCH_VERSION=v1.1.1
 COPY --from=web-builder /src /src
 WORKDIR /src
 RUN COMMIT="$(git rev-parse --verify HEAD 2>/dev/null || echo unknown)" && \
     BUILD_DATE="$(date -u '+%Y-%m-%d-%H:%M:%S')" && \
     CGO_ENABLED=0 go build -trimpath \
-      -ldflags="-w -s -X github.com/bitxeno/atvloadly/internal/app/build.Version=${ATVLOADLY_REF}+patch -X github.com/bitxeno/atvloadly/internal/app/build.Commit=${COMMIT} -X github.com/bitxeno/atvloadly/internal/app/build.BuildDate=${BUILD_DATE} -X github.com/bitxeno/atvloadly/internal/app/build.Mode=production" \
+      -ldflags="-w -s -X github.com/bitxeno/atvloadly/internal/app/build.Version=${PATCH_VERSION} -X github.com/bitxeno/atvloadly/internal/app/build.Commit=${COMMIT} -X github.com/bitxeno/atvloadly/internal/app/build.BuildDate=${BUILD_DATE} -X github.com/bitxeno/atvloadly/internal/app/build.Mode=production" \
       -o /out/atvloadly .
 
 # Stage 4: Build patched plumesign
