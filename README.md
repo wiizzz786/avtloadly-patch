@@ -85,13 +85,13 @@ cd avtloadly-patch
 `setup.sh` auto-detects macOS and uses `docker-compose.desktop.yml`. Open **`http://127.0.0.1:5533`** and add your Apple TV by its LAN IP (**Apple TV → Settings → Network**).
 
 #### Option B — Native `atvloadly.app` (No Docker)
-Requires Xcode Command Line Tools, Go, Rust (`cargo`), and `atvloadly.app` (`brew install --cask bitxeno/tap/atvloadly`):
+Requires `atvloadly.app` (`brew install --cask bitxeno/tap/atvloadly`). The installer downloads prebuilt binaries from GitHub Releases (no Go or Rust needed). If the download fails, it builds from source (needs Xcode Command Line Tools, Go, and Rust):
 ```sh
 git clone https://github.com/wiizzz786/avtloadly-patch.git
 cd avtloadly-patch
 ./setup.sh --native-mac
 ```
-Builds native `appleseum-anisette`, `plumesign`, and `plumesign-wrapper`, installs a LaunchAgent (`com.appleseum.anisette` on port `6969`), and patches `/Applications/atvloadly.app/Contents/Resources/bin/plumesign` (original backed up as `plumesign.orig`). Set **Settings → Anisette Server** in `atvloadly.app` to `http://127.0.0.1:6969`, clear old Anisette data, and log in.
+Downloads `appleseum-anisette`, `plumesign` (wrapper), and `plumesign.real` (Intel or Apple Silicon), installs a LaunchAgent (`com.appleseum.anisette` on port `6969`), and patches `/Applications/atvloadly.app/Contents/Resources/bin/plumesign` (original backed up as `plumesign.orig`). Set **Settings → Anisette Server** in `atvloadly.app` to `http://127.0.0.1:6969`, clear old Anisette data, and log in.
 
 ---
 
@@ -106,13 +106,48 @@ cd avtloadly-patch
 Uses `docker-compose.desktop.yml`. Open the printed Web UI URL (`http://<your-ip>:5533`) and add your Apple TV by its LAN IP.
 
 #### Option B — Native Windows Desktop App (No Docker)
-Requires `git`, `go`, `cargo` (Rust), and `python` in `PATH`:
+Downloads prebuilt binaries from GitHub Releases (no Go or Rust needed). If the download fails, it builds from source (needs `git`, `go`, `cargo`, and `python` in `PATH`):
 ```powershell
 git clone https://github.com/wiizzz786/avtloadly-patch.git
 cd avtloadly-patch
 .\setup.ps1 -NativeBuild
 ```
-Builds `dist-windows\appleseum-anisette.exe`, `dist-windows\plumesign.exe`, and `dist-windows\plumesign.real.exe`. Start `appleseum-anisette.exe`, replace the stock `plumesign.exe` in your `atvloadly` folder with both `plumesign.exe` and `plumesign.real.exe`, and set **Anisette Server** in `atvloadly` to `http://127.0.0.1:6969`.
+Places `dist-windows\appleseum-anisette.exe`, `dist-windows\plumesign.exe`, and `dist-windows\plumesign.real.exe`. Start `appleseum-anisette.exe`, replace the stock `plumesign.exe` in your `atvloadly` folder with both `plumesign.exe` and `plumesign.real.exe`, and set **Anisette Server** in `atvloadly` to `http://127.0.0.1:6969`.
+
+---
+
+## Self-Test (`--doctor`)
+
+Run one command to check the whole setup:
+```sh
+./setup.sh --doctor
+```
+It checks Docker, Avahi/mDNS, the `atvloadly` container, ports `5533`/`6969`, `/health`, the live `rinfo` value, and the last 200 log lines for login or Anisette errors. It prints `[ OK ]`, `[FAIL]`, or `[WARN]` for each check, and exits with code 1 if a check fails.
+
+---
+
+## Built-in Recovery and Retries
+
+- **Anisette watchdog:** `entrypoint-appleseum.sh` restarts `appleseum-anisette` after 1 second if it exits. The container keeps running, and each restart is logged in `/data/appleseum-adi.log`.
+- **Gentler `-29004` backoff:** the wrapper retries up to 12 times with delays of 300 ms, 600 ms, 1.2 s, then 2 s (plus a little random jitter). It stops at once on account lock (`-20209`) or rate-limit (`429`/`too many requests`) errors, so Apple does not cool down the IP or account.
+
+---
+
+## Prebuilt Native Binaries (GitHub Releases)
+
+Pushing a `v*` tag runs the **Build Native Binaries & Release** workflow. It builds and attaches these files to the GitHub Release:
+
+- `native-macos-intel.tar.gz`: `appleseum-anisette`, `plumesign`, `plumesign.real` (x86_64)
+- `native-macos-arm64.tar.gz`: same three files (Apple Silicon)
+- `native-windows-x64.zip`: `appleseum-anisette.exe`, `plumesign.exe`, `plumesign.real.exe`
+
+`./setup.sh --native-mac` and `.\setup.ps1 -NativeBuild` download the matching file from the latest release first, so users do not need Go or Rust.
+
+---
+
+## Automatic Upstream Update Checks
+
+The **Check Upstream Updates** workflow runs every day and on manual dispatch. It reads the latest `bitxeno/atvloadly` and `bitxeno/PlumeImpactor` releases. If a newer tag exists, it updates the version pins and opens a pull request. The Docker build workflow tests the new pins on that pull request. To let CI run on these automated pull requests, add a repository secret `UPSTREAM_PR_TOKEN` (a personal access token with `repo` scope).
 
 ---
 
@@ -166,8 +201,8 @@ cd PlumeImpactor && cargo build -p plumesign --release
 | `ANISETTE_HOST_PORT` | `6969` | Host port mapped to the built-in Anisette v3 server. |
 | `EXPOSE_ANISETTE` | `true` | `true` binds `0.0.0.0:6969` (usable on LAN); `false` keeps Anisette private on container loopback `127.0.0.1:6969`. |
 | `ANISETTE_URL` | *(empty)* | Optional external `appleseum-anisette` URL; skips starting the built-in helper. |
-| `PLUMESIGN_MAX_RETRIES` | `24` | Max login attempts the wrapper makes on `-29004` / transient `502`/`503`/network errors. |
-| `PLUMESIGN_LOGIN_ATTEMPTS` | `24` | Max `-29004` retries inside `plumesign.real` when it runs without the wrapper. The wrapper sets it to `1` and keeps its own loop. |
+| `PLUMESIGN_MAX_RETRIES` | `12` | Max login attempts the wrapper makes on `-29004` / transient `502`/`503`/network errors. |
+| `PLUMESIGN_LOGIN_ATTEMPTS` | `12` | Max `-29004` retries inside `plumesign.real` when it runs without the wrapper. The wrapper sets it to `1` and keeps its own loop. |
 | `FORCE_LOCAL_ANISETTE` | `true` | Auto-writes `/data/PlumeImpactor/anisette.json` on startup. |
 
 ---
@@ -177,6 +212,7 @@ cd PlumeImpactor && cargo build -p plumesign --release
 - **First build time (only if building locally with `--build`):** ~3–5 min on x86_64, ~12–15 min on a Raspberry Pi 5; pulling the prebuilt GHCR image takes ~5 seconds (nothing is installed on your host in Docker mode).
 - **See your startup URLs again:** `docker logs atvloadly | head -n 15`
 - **Check Appleseum ADI & retry logs:** `docker exec atvloadly tail -n 30 /data/appleseum-adi.log`
+- **Run the self-test:** `./setup.sh --doctor`
 - **Check container health:** `docker ps --filter name=atvloadly` (checks both `atvloadly` and `appleseum-anisette` `/health`)
 - **Ubuntu 24.04 AppArmor D-Bus error (`ScanServices failed`):** Keep `apparmor:unconfined` in `docker-compose.yml` so `atvloadly` can reach `/var/run/dbus` and `/var/run/avahi-daemon`.
 - **Account cooldown:** After many failed logins before patching, Apple may temporarily soft-flag an account — wait a few hours or test with a fresh burner Apple ID.

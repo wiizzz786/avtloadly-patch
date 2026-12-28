@@ -19,7 +19,12 @@ import (
 	"time"
 )
 
-const defaultMaxRetries = 24
+const defaultMaxRetries = 12
+
+const (
+	backoffStart = 300 * time.Millisecond
+	backoffMax   = 2 * time.Second
+)
 
 func resolveRealBin() string {
 	if v := os.Getenv("PLUMESIGN_REAL_BIN"); v != "" {
@@ -61,11 +66,47 @@ func maxRetries() int {
 }
 
 func jitter(min, max time.Duration) time.Duration {
+	if max <= min {
+		return min
+	}
 	n, err := rand.Int(rand.Reader, big.NewInt(int64(max-min)+1))
 	if err != nil {
 		return min
 	}
 	return min + time.Duration(n.Int64())
+}
+
+// retryDelay returns a progressive backoff: 300ms, 600ms, 1200ms, then 2s.
+// A small jitter avoids parallel logins hitting Apple in lockstep.
+func retryDelay(attempt int) time.Duration {
+	shift := attempt - 1
+	if shift < 0 {
+		shift = 0
+	}
+	if shift > 3 {
+		shift = 3
+	}
+	d := backoffStart << shift
+	if d > backoffMax {
+		d = backoffMax
+	}
+	return d + jitter(0, d/5)
+}
+
+// isFatalAuthError reports errors that retrying cannot fix. Stop at once so
+// Apple does not cool down the IP or lock the account.
+func isFatalAuthError(s string) bool {
+	low := strings.ToLower(s)
+	for _, marker := range []string{
+		"-20209", "account locked", "account is locked", "locked out",
+		"-22421", "rate limit", "rate-limit", "ratelimit",
+		"too many requests", "http 429", "429 too many", "cooldown",
+	} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func logRetry(format string, args ...any) {
@@ -343,23 +384,25 @@ func main() {
 			strings.Contains(combined, "connectex") ||
 			strings.Contains(combined, "error sending request") ||
 			strings.Contains(combined, "timed out")
+		fatal := isFatalAuthError(combined)
 
-		if !wasCancelled && !streaming && waitErr != nil && (is29004 || isTransient) && attempt < limit {
+		if !wasCancelled && !streaming && waitErr != nil && fatal && (is29004 || isTransient) {
+			logRetry("attempt %d/%d hit lock or rate-limit error; not retrying", attempt, limit)
+		}
+
+		if !wasCancelled && !streaming && waitErr != nil && !fatal && (is29004 || isTransient) && attempt < limit {
 			reason := "-29004"
 			if isTransient && !is29004 {
 				reason = "transient"
 			}
-			logRetry("attempt %d/%d hit %s; reprovisioning", attempt, limit, reason)
+			delay := retryDelay(attempt)
+			logRetry("attempt %d/%d hit %s; reprovisioning in %dms", attempt, limit, reason, delay.Milliseconds())
 			if is29004 && account != "" {
 				rm := exec.Command(realBin, "anisette", "remove", "-u", account)
 				rm.Env = os.Environ()
 				_ = rm.Run()
 			}
-			if isTransient && !is29004 {
-				time.Sleep(jitter(1024*time.Millisecond, 2048*time.Millisecond))
-			} else {
-				time.Sleep(jitter(250*time.Millisecond, 650*time.Millisecond))
-			}
+			time.Sleep(delay)
 			continue
 		}
 

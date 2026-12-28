@@ -20,6 +20,7 @@ WEB_PORT="${ATVLOADLY_PORT:-5533}"
 ANI_PORT="${ANISETTE_HOST_PORT:-6969}"
 CLEAR_OLD_ANISETTE=false
 PLATFORM_OVERRIDE=""
+DOCTOR=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -59,6 +60,10 @@ while [ $# -gt 0 ]; do
       CLEAR_OLD_ANISETTE=true
       shift
       ;;
+    --doctor)
+      DOCTOR=true
+      shift
+      ;;
     -h|--help)
       cat <<'EOF'
 Usage: ./setup.sh [options]
@@ -78,8 +83,11 @@ Options:
   --port <port>           Host port for atvloadly web UI (default: 5533).
   --anisette-port <port>  Host port for self-hosted Anisette v3 server (default: 6969).
   --reset-anisette        Clear cached /data/PlumeImpactor/anisette/* before login.
-  --native-mac            Build native macOS binaries (requires Go & Rust) and patch
+  --native-mac            Install native macOS binaries (prebuilt from GitHub Releases,
+                          or built from source with Go & Rust) and patch
                           /Applications/atvloadly.app without Docker.
+  --doctor                Run a self-test: Docker, Avahi/mDNS, ports, /health, live
+                          rinfo, and recent error logs. Exits 1 if a check fails.
 EOF
       exit 0
       ;;
@@ -89,6 +97,93 @@ EOF
       ;;
   esac
 done
+
+http_get() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -sf --max-time 3 "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- -T 3 "$1"
+  else
+    return 1
+  fi
+}
+
+run_doctor() {
+  FAIL=0
+  ok()  { echo "  [ OK ] $1"; }
+  bad() { echo "  [FAIL] $1"; FAIL=$((FAIL + 1)); }
+
+  echo "==> atvloadly self-test (--doctor)"
+
+  if docker info >/dev/null 2>&1; then
+    ok "Docker engine is running"
+  else
+    bad "Docker engine is not reachable (start Docker first)"
+  fi
+  if docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1; then
+    ok "Docker Compose is available"
+  else
+    bad "Docker Compose is not available"
+  fi
+
+  case "${PLATFORM}" in
+    linux|openwrt)
+      if [ -S /var/run/avahi-daemon/socket ]; then
+        ok "Avahi/mDNS socket found"
+      else
+        bad "Avahi/mDNS socket not found (Apple TV discovery will not work)"
+      fi
+      ;;
+    macos)
+      echo "  [SKIP] Avahi/mDNS is not used with Docker Desktop (add Apple TV by IP)"
+      ;;
+  esac
+
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx atvloadly; then
+    ok "Container 'atvloadly' is running"
+  else
+    bad "Container 'atvloadly' is not running (run ./setup.sh)"
+  fi
+
+  if http_get "http://127.0.0.1:${WEB_PORT}/api/version" >/dev/null 2>&1; then
+    ok "Web UI port ${WEB_PORT} answers /api/version"
+  else
+    bad "Web UI on port ${WEB_PORT} does not answer /api/version"
+  fi
+
+  HEALTH="$(http_get "http://127.0.0.1:${ANI_PORT}/health" 2>/dev/null || true)"
+  if [ -n "${HEALTH}" ]; then
+    ok "Anisette /health on port ${ANI_PORT}: ${HEALTH}"
+    RINFO="$(printf '%s' "${HEALTH}" | sed -n 's/.*"rinfo"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*\)".*/\1/p')"
+    if [ -n "${RINFO}" ]; then
+      ok "Live rinfo: ${RINFO}"
+    else
+      bad "No live rinfo value in the /health response"
+    fi
+  else
+    bad "Anisette /health on port ${ANI_PORT} does not answer"
+  fi
+
+  LOGS="$(docker exec atvloadly sh -c 'tail -n 200 /data/appleseum-adi.log 2>/dev/null' 2>/dev/null || true)"
+  if [ -z "${LOGS}" ]; then
+    LOGS="$(docker logs --tail 200 atvloadly 2>&1 || true)"
+  fi
+  ERRS="$(printf '%s\n' "${LOGS}" | grep -E -e '-29004' -e '-20209' -e '-22406' -e '-20970' -e '-36607' -e 'not retrying' -e 'exited \(code' | tail -n 5 || true)"
+  if [ -n "${ERRS}" ]; then
+    echo "  [WARN] Recent error log lines:"
+    printf '%s\n' "${ERRS}" | sed 's/^/         /'
+  else
+    ok "No recent login or Anisette errors in the last 200 log lines"
+  fi
+
+  echo ""
+  if [ "${FAIL}" -eq 0 ]; then
+    echo "Self-test passed."
+    exit 0
+  fi
+  echo "Self-test failed: ${FAIL} problem(s) found."
+  exit 1
+}
 
 # Detect platform
 PLATFORM="${PLATFORM_OVERRIDE}"
@@ -137,9 +232,6 @@ if [ "${NATIVE_MAC}" = "true" ]; then
     echo "Error: --native-mac is only supported on macOS." >&2
     exit 1
   fi
-  for tool in git go cargo python3; do
-    command -v "${tool}" >/dev/null 2>&1 || { echo "Error: '${tool}' is required for --native-mac." >&2; exit 1; }
-  done
   APP_BIN_DIR="/Applications/atvloadly.app/Contents/Resources/bin"
   if [ ! -f "${APP_BIN_DIR}/plumesign" ]; then
     echo "Error: /Applications/atvloadly.app not found. Install it first (brew install --cask bitxeno/tap/atvloadly)." >&2
@@ -147,29 +239,52 @@ if [ "${NATIVE_MAC}" = "true" ]; then
   fi
   WORK="$(mktemp -d)"
   trap 'rm -rf "${WORK}"' EXIT
-  echo "==> Cloning & building Appleseum Anisette v3 + wrapper (Go)..."
-  git init "${WORK}/appleseum" >/dev/null
-  git -C "${WORK}/appleseum" remote add origin https://github.com/hyperion-cs/appleseum.git
-  git -C "${WORK}/appleseum" fetch --depth 1 origin c5d2c8456046107ef96c3994c0e83f667aa6f47c
-  git -C "${WORK}/appleseum" checkout --detach FETCH_HEAD >/dev/null
-  mkdir -p "${WORK}/appleseum/applekit/cmd/anisette-v3" "${WORK}/appleseum/applekit/cmd/plumesign-wrapper"
-  cp appleseum-anisette/main.go "${WORK}/appleseum/applekit/cmd/anisette-v3/main.go"
-  cp plumesign-wrapper/main.go "${WORK}/appleseum/applekit/cmd/plumesign-wrapper/main.go"
-  (cd "${WORK}/appleseum/applekit" && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${WORK}/appleseum-anisette" ./cmd/anisette-v3 && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${WORK}/plumesign-wrapper" ./cmd/plumesign-wrapper)
+  OUT="${WORK}/out"
+  mkdir -p "${OUT}"
 
-  echo "==> Cloning, patching & building plumesign (Rust)..."
-  git clone --depth 1 --branch v2.7.1-patch.24 https://github.com/bitxeno/PlumeImpactor "${WORK}/plume"
-  python3 apply-v4.py "${WORK}/plume"
-  (cd "${WORK}/plume" && cargo build -p plumesign --release)
+  # Prebuilt binaries from GitHub Releases (no Go or Rust needed).
+  ARCH_NAME="intel"
+  [ "$(uname -m)" = "arm64" ] && ARCH_NAME="arm64"
+  RELEASE_BASE="${ATVLOADLY_PATCH_RELEASE_URL:-https://github.com/wiizzz786/avtloadly-patch/releases/latest/download}"
+  if command -v curl >/dev/null 2>&1 && curl -fsSL --max-time 120 "${RELEASE_BASE}/native-macos-${ARCH_NAME}.tar.gz" -o "${WORK}/prebuilt.tar.gz" 2>/dev/null; then
+    mkdir -p "${WORK}/prebuilt"
+    if tar -xzf "${WORK}/prebuilt.tar.gz" -C "${WORK}/prebuilt" 2>/dev/null && \
+       [ -f "${WORK}/prebuilt/appleseum-anisette" ] && \
+       [ -f "${WORK}/prebuilt/plumesign" ] && \
+       [ -f "${WORK}/prebuilt/plumesign.real" ]; then
+      cp "${WORK}/prebuilt/appleseum-anisette" "${WORK}/prebuilt/plumesign" "${WORK}/prebuilt/plumesign.real" "${OUT}/"
+      echo "==> Using prebuilt macOS (${ARCH_NAME}) binaries from GitHub Releases."
+    fi
+  fi
+
+  if [ ! -f "${OUT}/plumesign.real" ]; then
+    for tool in git go cargo python3; do
+      command -v "${tool}" >/dev/null 2>&1 || { echo "Error: '${tool}' is required when prebuilt binaries are unavailable." >&2; exit 1; }
+    done
+    echo "==> Prebuilt binaries unavailable — building from source (Go + Rust)..."
+    git init "${WORK}/appleseum" >/dev/null
+    git -C "${WORK}/appleseum" remote add origin https://github.com/hyperion-cs/appleseum.git
+    git -C "${WORK}/appleseum" fetch --depth 1 origin c5d2c8456046107ef96c3994c0e83f667aa6f47c
+    git -C "${WORK}/appleseum" checkout --detach FETCH_HEAD >/dev/null
+    mkdir -p "${WORK}/appleseum/applekit/cmd/anisette-v3" "${WORK}/appleseum/applekit/cmd/plumesign-wrapper"
+    cp appleseum-anisette/main.go "${WORK}/appleseum/applekit/cmd/anisette-v3/main.go"
+    cp plumesign-wrapper/main.go "${WORK}/appleseum/applekit/cmd/plumesign-wrapper/main.go"
+    (cd "${WORK}/appleseum/applekit" && \
+      CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${OUT}/appleseum-anisette" ./cmd/anisette-v3 && \
+      CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${OUT}/plumesign" ./cmd/plumesign-wrapper)
+
+    git clone --depth 1 --branch v2.7.1-patch.24 https://github.com/bitxeno/PlumeImpactor "${WORK}/plume"
+    python3 apply-v4.py "${WORK}/plume"
+    (cd "${WORK}/plume" && cargo build -p plumesign --release)
+    cp "${WORK}/plume/target/release/plumesign" "${OUT}/plumesign.real"
+  fi
 
   echo "==> Installing into /Applications/atvloadly.app and ~/Library/LaunchAgents..."
   cp -n "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.orig" 2>/dev/null || true
-  cp "${WORK}/plume/target/release/plumesign" "${APP_BIN_DIR}/plumesign.real"
-  cp "${WORK}/plumesign-wrapper" "${APP_BIN_DIR}/plumesign"
+  cp "${OUT}/plumesign.real" "${APP_BIN_DIR}/plumesign.real"
+  cp "${OUT}/plumesign" "${APP_BIN_DIR}/plumesign"
   mkdir -p "${HOME}/.local/bin" "${HOME}/Library/LaunchAgents"
-  cp "${WORK}/appleseum-anisette" "${HOME}/.local/bin/appleseum-anisette"
+  cp "${OUT}/appleseum-anisette" "${HOME}/.local/bin/appleseum-anisette"
   chmod +x "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.real" "${HOME}/.local/bin/appleseum-anisette"
 
   BIND_HOST="0.0.0.0"
@@ -241,6 +356,10 @@ case "${PLATFORM}" in
     fi
     ;;
 esac
+
+if [ "${DOCTOR}" = "true" ]; then
+  run_doctor
+fi
 
 {
   echo "COMPOSE_FILE=${COMPOSE_FILE}"

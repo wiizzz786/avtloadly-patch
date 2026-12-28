@@ -18,7 +18,7 @@ services:
       # Optional: point at an external/standalone appleseum-anisette URL
       - ANISETTE_URL=${ANISETTE_URL:-}
       # Max automatic retries for transient Apple -29004 / 503 login rejections
-      - PLUMESIGN_MAX_RETRIES=${PLUMESIGN_MAX_RETRIES:-24}
+      - PLUMESIGN_MAX_RETRIES=${PLUMESIGN_MAX_RETRIES:-12}
       - FORCE_LOCAL_ANISETTE=${FORCE_LOCAL_ANISETTE:-true}
     volumes:
       - ${ATVLOADLY_DATA_DIR:-./data}:/data

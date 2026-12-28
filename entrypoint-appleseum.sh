@@ -21,7 +21,16 @@ else
     TARGET_ANISETTE_URL="http://127.0.0.1:${PORT}"
     export PLUME_GSA_URL="${PLUME_GSA_URL:-http://127.0.0.1:${PORT}/grandslam/GsService2}"
 
-    LISTEN_ADDR="${BIND_ADDR}" /usr/local/bin/appleseum-anisette >/data/appleseum-adi.log 2>&1 &
+    # Watchdog: restart appleseum-anisette if it exits, without restarting the container.
+    (
+        set +e
+        while true; do
+            LISTEN_ADDR="${BIND_ADDR}" /usr/local/bin/appleseum-anisette >>/data/appleseum-adi.log 2>&1
+            RC=$?
+            echo "$(date -u '+%Y/%m/%d %H:%M:%S') entrypoint: appleseum-anisette exited (code ${RC}); restarting in 1s" >>/data/appleseum-adi.log
+            sleep 1
+        done
+    ) &
 
     # Wait up to 3s until embedded Anisette server responds on /health
     READY=0
@@ -41,7 +50,7 @@ else
         sleep 0.1
     done
     if [ "${READY}" != "1" ]; then
-        echo "WARNING: embedded appleseum-anisette did not become ready on ${BIND_ADDR} (check /data/appleseum-adi.log)" >&2
+        echo "WARNING: embedded appleseum-anisette did not become ready on ${BIND_ADDR} (watchdog keeps restarting it; check /data/appleseum-adi.log)" >&2
     fi
 fi
 

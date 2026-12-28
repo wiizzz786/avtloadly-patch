@@ -10,9 +10,10 @@ Changes applied:
    loopback Appleseum AuthKit TLS relay: http://127.0.0.1:6969/grandslam/GsService2).
 2. Forwards the live X-Apple-I-MD-RINFO from midFinishProvisioning to the
    anisette server, so the server can report Apple's dynamic rinfo value.
-3. On -29004, resets the account's anisette identity, waits a short random
-   delay and retries login (PLUMESIGN_LOGIN_ATTEMPTS, default 24), because
-   Apple now refuses most freshly provisioned identities.
+3. On -29004, resets the account's anisette identity, waits a progressive
+   delay (300ms doubling to 2s) and retries login (PLUMESIGN_LOGIN_ATTEMPTS,
+   default 12), because Apple now refuses most freshly provisioned identities.
+   Lock and rate-limit errors stop at once.
 
 The script is idempotent: run it again on an already patched tree and it
 skips each change that is present.
@@ -191,7 +192,7 @@ patch("apps/plumesign/src/commands/account.rs", [
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|n| (1..=64).contains(n))
-        .unwrap_or(24);
+        .unwrap_or(12);
     let data_root = get_data_path();
     let mut attempt = 1;
     let logged_in = loop {
@@ -204,12 +205,14 @@ patch("apps/plumesign/src/commands/account.rs", [
                     attempt, max_attempts
                 );
                 plume_store::anisette_paths::reset_account_state(&data_root, &username)?;
-                attempt += 1;
+                let shift = (attempt - 1).min(3);
+                let delay_ms = 300u64.saturating_mul(1u64 << shift).min(2000);
                 let jitter = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| u64::from(d.subsec_nanos()) % 400)
+                    .map(|d| u64::from(d.subsec_nanos()) % 100)
                     .unwrap_or(0);
-                std::thread::sleep(std::time::Duration::from_millis(250 + jitter));
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms + jitter));
+                attempt += 1;
             }
             Err(e) => return Err(e.into()),
         }

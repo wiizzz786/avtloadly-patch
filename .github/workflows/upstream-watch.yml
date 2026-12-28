@@ -1,0 +1,49 @@
+name: Check Upstream Updates
+
+# Checks bitxeno/atvloadly and bitxeno/PlumeImpactor for new releases.
+# When a new tag exists, it bumps the version pins and opens a pull request.
+# The Docker build workflow tests the new pins on that pull request.
+# Note: GitHub does not run workflows on pull requests opened with GITHUB_TOKEN.
+# Add a repo secret UPSTREAM_PR_TOKEN (a PAT with repo scope) to enable CI on the PR.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check:
+    name: Check for new upstream releases
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Update version pins
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/check_upstream.py
+
+      - name: Open pull request if pins changed
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ secrets.UPSTREAM_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          branch: chore/upstream-update
+          delete-branch: true
+          labels: upstream
+          title: "chore: update upstream atvloadly / PlumeImpactor pins"
+          commit-message: "chore: update upstream atvloadly / PlumeImpactor pins"
+          body: |
+            An upstream release was detected by the scheduled check.
+
+            This PR updates the version pins in `Dockerfile`, `setup.sh`, `setup.ps1`, and `README.md`.
+            The Docker build workflow runs on this PR to test the new versions.

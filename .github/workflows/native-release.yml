@@ -1,0 +1,121 @@
+name: Build Native Binaries & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  APPLESEUM_REF: c5d2c8456046107ef96c3994c0e83f667aa6f47c
+  PLUME_REF: v2.7.1-patch.24
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-intel
+            os: macos-15-intel
+            ext: ""
+            archive: native-macos-intel.tar.gz
+          - name: macos-arm64
+            os: macos-14
+            ext: ""
+            archive: native-macos-arm64.tar.gz
+          - name: windows-x64
+            os: windows-latest
+            ext: ".exe"
+            archive: native-windows-x64.zip
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build appleseum-anisette and plumesign-wrapper (Go)
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/appleseum"
+          rm -rf "$WORK"
+          git init "$WORK"
+          git -C "$WORK" remote add origin https://github.com/hyperion-cs/appleseum.git
+          git -C "$WORK" fetch --depth 1 origin "${APPLESEUM_REF}"
+          git -C "$WORK" checkout --detach FETCH_HEAD
+          mkdir -p "$WORK/applekit/cmd/anisette-v3" "$WORK/applekit/cmd/plumesign-wrapper" dist
+          cp appleseum-anisette/main.go "$WORK/applekit/cmd/anisette-v3/main.go"
+          cp plumesign-wrapper/main.go "$WORK/applekit/cmd/plumesign-wrapper/main.go"
+          cd "$WORK/applekit"
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/dist/appleseum-anisette${{ matrix.ext }}" ./cmd/anisette-v3
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/dist/plumesign${{ matrix.ext }}" ./cmd/plumesign-wrapper
+
+      - name: Build patched plumesign (Rust)
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/plume"
+          rm -rf "$WORK"
+          git clone --depth 1 --branch "${PLUME_REF}" https://github.com/bitxeno/PlumeImpactor "$WORK"
+          python3 apply-v4.py "$WORK"
+          cd "$WORK"
+          cargo build -p plumesign --release
+          cp "target/release/plumesign${{ matrix.ext }}" "${GITHUB_WORKSPACE}/dist/plumesign.real${{ matrix.ext }}"
+
+      - name: Package binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l dist
+          if [ "${{ matrix.ext }}" = ".exe" ]; then
+            (cd dist && powershell -NoProfile -Command "Compress-Archive -Path * -DestinationPath '${GITHUB_WORKSPACE}/${{ matrix.archive }}' -Force")
+          else
+            tar -czf "${{ matrix.archive }}" -C dist .
+          fi
+          ls -l "${{ matrix.archive }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          pattern: "*"
+          merge-multiple: true
+
+      - name: List release files
+        run: ls -l release
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true

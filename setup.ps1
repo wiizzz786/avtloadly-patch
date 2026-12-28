@@ -31,15 +31,39 @@ try {
 } catch {}
 
 if ($NativeBuild) {
-    foreach ($tool in @("git", "go", "cargo", "python")) {
-        if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-            throw "Required tool '$tool' not found in PATH for -NativeBuild."
+    $outDir = Join-Path $PSScriptRoot "dist-windows"
+    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+    # Prebuilt binaries from GitHub Releases (no Go or Rust needed).
+    $prebuiltOk = $false
+    $releaseBase = if ($env:ATVLOADLY_PATCH_RELEASE_URL) { $env:ATVLOADLY_PATCH_RELEASE_URL.TrimEnd("/") } else { "https://github.com/wiizzz786/avtloadly-patch/releases/latest/download" }
+    $zip = Join-Path ([System.IO.Path]::GetTempPath()) ("atvloadly-native-" + [System.Guid]::NewGuid().ToString("N") + ".zip")
+    try {
+        Write-Host "==> Downloading prebuilt Windows binaries from GitHub Releases..."
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$releaseBase/native-windows-x64.zip" -OutFile $zip -TimeoutSec 120
+            Expand-Archive -Path $zip -DestinationPath $outDir -Force
+            if ((Test-Path "$outDir\appleseum-anisette.exe") -and (Test-Path "$outDir\plumesign.exe") -and (Test-Path "$outDir\plumesign.real.exe")) {
+                $prebuiltOk = $true
+            }
+        } catch { }
+    } finally {
+        Remove-Item -Force $zip -ErrorAction SilentlyContinue
+    }
+
+    if (-not $prebuiltOk) {
+        foreach ($tool in @("git", "go", "cargo", "python")) {
+            if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+                throw "Required tool '$tool' not found in PATH for -NativeBuild (prebuilt binaries also unavailable)."
+            }
         }
     }
-    $outDir = Join-Path $PSScriptRoot "dist-windows"
+
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ("atvloadly-patch-" + [System.Guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Force -Path $outDir, $work | Out-Null
+    if (-not $prebuiltOk) { New-Item -ItemType Directory -Force -Path $work | Out-Null }
     try {
+        if (-not $prebuiltOk) {
+        Write-Host "==> Prebuilt binaries unavailable — building from source (Go + Rust)..."
         Write-Host "==> Building native Windows appleseum-anisette.exe + plumesign.exe..."
         $appleDir = Join-Path $work "appleseum"
         git init $appleDir | Out-Null
@@ -63,10 +87,11 @@ if ($NativeBuild) {
         cargo build -p plumesign --release
         Copy-Item "target\release\plumesign.exe" "$outDir\plumesign.real.exe"
         Pop-Location
+        }
 
         Write-Host ""
         Write-Host "=================================================================="
-        Write-Host "  Native Windows binaries built in: $outDir"
+        Write-Host "  Native Windows binaries ready in: $outDir"
         Write-Host "  1. Start: $outDir\appleseum-anisette.exe"
         Write-Host "  2. Copy plumesign.exe + plumesign.real.exe into your atvloadly folder"
         Write-Host "  3. Use this Anisette URL in atvloadly: http://127.0.0.1:$AnisettePort"
