@@ -11,6 +11,7 @@ on:
 
 env:
   APPLESEUM_REF: c5d2c8456046107ef96c3994c0e83f667aa6f47c
+  ATVLOADLY_REF: v0.9.6
   PLUME_REF: v2.7.1-patch.24
 
 jobs:
@@ -36,7 +37,7 @@ jobs:
         run: |
           sh -n entrypoint-appleseum.sh
           sh -n setup.sh
-          python3 -m py_compile apply-v4.py .github/scripts/check_upstream.py
+          python3 -m py_compile apply-v4.py patch-ui.py .github/scripts/check_upstream.py
 
       - name: Validate Docker Compose configurations
         run: |
@@ -53,6 +54,16 @@ jobs:
           python3 apply-v4.py "$WORK"
           # Second run must succeed and skip all already-applied changes
           OUT="$(python3 apply-v4.py "$WORK")"
+          echo "$OUT"
+          echo "$OUT" | grep -q "0 change(s) applied"
+
+      - name: Verify patch-ui.py applies cleanly and is idempotent
+        run: |
+          WORK="${RUNNER_TEMP}/atvloadly-ui-ci"
+          rm -rf "$WORK"
+          git clone --depth 1 --branch "${ATVLOADLY_REF}" https://github.com/bitxeno/atvloadly "$WORK"
+          python3 patch-ui.py "$WORK"
+          OUT="$(python3 patch-ui.py "$WORK")"
           echo "$OUT"
           echo "$OUT" | grep -q "0 change(s) applied"
 

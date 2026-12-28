@@ -10,6 +10,7 @@ on:
       - "Dockerfile"
       - "Dockerfile.anisette"
       - "apply-v4.py"
+      - "patch-ui.py"
       - "entrypoint-appleseum.sh"
       - "appleseum-anisette/**"
       - "plumesign-wrapper/**"
@@ -21,6 +22,7 @@ on:
       - "Dockerfile"
       - "Dockerfile.anisette"
       - "apply-v4.py"
+      - "patch-ui.py"
       - "entrypoint-appleseum.sh"
       - "appleseum-anisette/**"
       - "plumesign-wrapper/**"
@@ -95,8 +97,8 @@ jobs:
         with:
           images: ${{ steps.img.outputs.name }}
           labels: |
-            org.opencontainers.image.title=atvloadly Appleseum Patch (${{ matrix.target }})
-            org.opencontainers.image.description=atvloadly with pure-Go Appleseum Anisette v3 server and AuthKit GSA relay
+            org.opencontainers.image.title=avtloadly-patch (${{ matrix.target }})
+            org.opencontainers.image.description=avtloadly-patch (originally bitxeno/atvloadly) with pure-Go Appleseum Anisette v3 server and AuthKit GSA relay
             org.opencontainers.image.licenses=MIT
 
       - name: Build and push by digest

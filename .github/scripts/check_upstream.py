@@ -76,6 +76,12 @@ def main() -> int:
             changed |= replace_in_file(
                 "Dockerfile", r"(FROM bitxeno/atvloadly:)v[^\s]+", r"\g<1>" + atvloadly_tag, current, atvloadly_tag
             )
+            changed |= replace_in_file(
+                "Dockerfile", r"(ARG ATVLOADLY_REF=)v[^\s]+", r"\g<1>" + atvloadly_tag, current, atvloadly_tag
+            )
+            changed |= replace_in_file(
+                ".github/workflows/ci.yml", r"(ATVLOADLY_REF:\s*)v[^\s]+", r"\g<1>" + atvloadly_tag, current, atvloadly_tag
+            )
             if current in (ROOT / "README.md").read_text():
                 changed |= replace_in_file("README.md", re.escape(current), atvloadly_tag, current, atvloadly_tag)
         else:

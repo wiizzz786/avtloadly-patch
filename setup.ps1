@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
-  Windows setup script for atvloadly-appleseum-patch (Docker Desktop or native Windows build).
-  Automatically starts atvloadly (:5533) AND the local self-hosted Appleseum Anisette v3 server (:6969).
+  Windows setup script for avtloadly-patch (originally bitxeno/atvloadly).
+  Automatically starts avtloadly-patch (:5533, container name: atvloadly) AND the local self-hosted Appleseum Anisette v3 server (:6969).
 
 .EXAMPLE
   .\setup.ps1
@@ -48,7 +48,7 @@ if ($Doctor) {
         }
     }
 
-    Write-Host "==> atvloadly self-test (-Doctor)"
+    Write-Host "==> avtloadly-patch self-test (-Doctor)"
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
 
@@ -238,7 +238,7 @@ if (Test-Path $envPath) {
 Push-Location $PSScriptRoot
 try {
     if ($Build) {
-        Write-Host "==> Building & starting atvloadly + local Appleseum Anisette v3 server from source..."
+        Write-Host "==> Building & starting avtloadly-patch + local Appleseum Anisette v3 server from source..."
         docker compose -f $composeFile up -d --build --remove-orphans --force-recreate
     } else {
         Write-Host "==> Pulling prebuilt multi-arch image (falling back to local build if unavailable)..."
@@ -265,13 +265,14 @@ try {
 
 Write-Host ""
 Write-Host "=================================================================="
-Write-Host "  atvloadly + Appleseum Anisette v3 is running!"
-Write-Host "  atvloadly Web UI:      http://${hostIp}:${Port}"
+Write-Host "  avtloadly-patch + Appleseum Anisette v3 is running!"
+Write-Host "  (Originally based on bitxeno/atvloadly)"
+Write-Host "  avtloadly-patch Web UI: http://${hostIp}:${Port}"
 if (-not $PrivateAnisette) {
-    Write-Host "  Use this Anisette URL: http://${hostIp}:${AnisettePort}"
-    Write-Host "  (Inside atvloadly, auto-set to: http://127.0.0.1:$AnisettePort)"
+    Write-Host "  Use this Anisette URL:  http://${hostIp}:${AnisettePort}"
+    Write-Host "  (Inside container, auto-set to: http://127.0.0.1:$AnisettePort)"
 } else {
-    Write-Host "  Anisette (private):    http://127.0.0.1:$AnisettePort (loopback only)"
+    Write-Host "  Anisette (private):     http://127.0.0.1:$AnisettePort (loopback only)"
 }
 Write-Host "=================================================================="
-Write-Host "Note: On Windows Docker Desktop, add your Apple TV by its LAN IP in the atvloadly UI."
+Write-Host "Note: On Windows Docker Desktop, add your Apple TV by its LAN IP in the avtloadly-patch UI."

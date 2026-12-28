@@ -1,15 +1,15 @@
 #!/bin/sh
-# Cross-platform POSIX setup script for Linux, OpenWrt (ash), and macOS (sh/zsh).
-# For Windows, use setup.ps1 in PowerShell.
+# Cross-platform POSIX setup script for avtloadly-patch (originally bitxeno/atvloadly).
+# Supports Linux, OpenWrt (ash), and macOS (sh/zsh). For Windows, use setup.ps1 in PowerShell.
 #
-# By default, builds and starts a single atvloadly container with the self-hosted
-# Appleseum Anisette v3 server auto-started and exposed on port 6969.
+# By default, starts the avtloadly-patch container (container name: atvloadly) with the
+# self-hosted Appleseum Anisette v3 server auto-started and exposed on port 6969.
 #
 # Usage:
-#   ./setup.sh                        # Auto-detect OS, auto-start atvloadly + local Anisette (:6969)
+#   ./setup.sh                        # Auto-detect OS, auto-start avtloadly-patch + local Anisette (:6969)
 #   ./setup.sh --private-anisette     # Keep Anisette private on loopback (not exposed on LAN)
 #   ./setup.sh --data-dir /path/data  # Reuse an existing atvloadly data directory
-#   ./setup.sh --native-mac           # Build native macOS binaries & patch /Applications/atvloadly.app
+#   ./setup.sh --native-mac           # Install native macOS binaries & patch /Applications/atvloadly.app
 set -eu
 
 EXPOSE_ANI=true
@@ -80,16 +80,17 @@ Usage: ./setup.sh [options]
 Supported platforms: Linux (x86_64/arm64), OpenWrt (ash), macOS (Intel/Apple Silicon).
 For Windows, run: .\setup.ps1
 
-By default, starts atvloadly (:5533) AND auto-starts the local self-hosted
-Appleseum Anisette v3 server (:6969) inside the container, printing the exact
-URLs to use.
+By default, starts avtloadly-patch (:5533, container name: atvloadly) AND
+auto-starts the local self-hosted Appleseum Anisette v3 server (:6969) inside
+the container, printing the exact URLs to use.
+(Originally based on bitxeno/atvloadly.)
 
 Options:
   --private-anisette      Keep Anisette bound to container loopback only (do not expose :6969 on LAN).
   --build                 Build Docker image locally from source instead of pulling prebuilt GHCR image.
   --platform <os>         Force platform: linux | openwrt | macos (auto-detected).
   --data-dir <path>       Reuse an existing atvloadly data directory (default: ./data).
-  --port <port>           Host port for atvloadly web UI (default: 5533).
+  --port <port>           Host port for avtloadly-patch web UI (default: 5533).
   --anisette-port <port>  Host port for self-hosted Anisette v3 server (default: 6969).
   --reset-anisette        Clear cached /data/PlumeImpactor/anisette/* before login.
   --native-mac            Install native macOS binaries (prebuilt from GitHub Releases,
@@ -146,7 +147,7 @@ run_doctor() {
     fi
   fi
 
-  echo "==> atvloadly self-test (--doctor)"
+  echo "==> avtloadly-patch self-test (--doctor)"
 
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     ok "Docker engine is running"
@@ -246,7 +247,7 @@ run_native_doctor() {
     fi
   fi
 
-  echo "==> atvloadly native macOS self-test (--doctor)"
+  echo "==> avtloadly-patch native macOS self-test (--doctor)"
 
   APP_BIN_DIR="/Applications/atvloadly.app/Contents/Resources/bin"
   for bin in "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.real" "${HOME}/.local/bin/appleseum-anisette"; do
@@ -501,7 +502,7 @@ mv .env.new .env
 
 echo "==> Platform: ${PLATFORM} (${COMPOSE_FILE})"
 if [ "${FORCE_BUILD}" = "true" ]; then
-  echo "==> Building & starting atvloadly + local Appleseum Anisette v3 server from source..."
+  echo "==> Building & starting avtloadly-patch + local Appleseum Anisette v3 server from source..."
   ${COMPOSE} -f "${COMPOSE_FILE}" up -d --build --remove-orphans --force-recreate
 else
   echo "==> Pulling prebuilt multi-arch image (falling back to local build if unavailable)..."
@@ -520,13 +521,14 @@ fi
 
 echo ""
 echo "=================================================================="
-echo "  atvloadly + Appleseum Anisette v3 is running!"
-echo "  atvloadly Web UI:      http://${HOST_IP}:${WEB_PORT}"
+echo "  avtloadly-patch + Appleseum Anisette v3 is running!"
+echo "  (Originally based on bitxeno/atvloadly)"
+echo "  avtloadly-patch Web UI: http://${HOST_IP}:${WEB_PORT}"
 if [ "${EXPOSE_ANI}" = "true" ]; then
-  echo "  Use this Anisette URL: http://${HOST_IP}:${ANI_PORT}"
-  echo "  (Inside atvloadly, auto-set to: http://127.0.0.1:${ANI_PORT})"
+  echo "  Use this Anisette URL:  http://${HOST_IP}:${ANI_PORT}"
+  echo "  (Inside container, auto-set to: http://127.0.0.1:${ANI_PORT})"
 else
-  echo "  Anisette (private):    http://127.0.0.1:${ANI_PORT} (loopback only)"
+  echo "  Anisette (private):     http://127.0.0.1:${ANI_PORT} (loopback only)"
 fi
 echo "=================================================================="
-echo "Tip: After clicking Login in atvloadly, wait ~5-15s while the wrapper silently retries any initial -29004 responses."
+echo "Tip: After clicking Login in avtloadly-patch, wait ~5-15s while the wrapper silently retries any initial -29004 responses."

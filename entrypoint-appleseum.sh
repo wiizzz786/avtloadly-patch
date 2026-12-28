@@ -88,21 +88,22 @@ else
     fi
 fi
 
-# Auto-configure atvloadly's Anisette URL
+# Auto-configure avtloadly-patch's Anisette URL
 if [ "${FORCE_LOCAL_ANISETTE:-true}" = "true" ] || [ ! -f /data/PlumeImpactor/anisette.json ]; then
     printf '{\n  "url": "%s"\n}\n' "${TARGET_ANISETTE_URL}" > /data/PlumeImpactor/anisette.json
 fi
 
 echo "=================================================================="
-echo "  atvloadly + Appleseum Anisette v3 started!"
-echo "  atvloadly Web UI:      http://${DISPLAY_HOST}:${WEB_PORT}"
+echo "  avtloadly-patch + Appleseum Anisette v3 started!"
+echo "  (Originally based on bitxeno/atvloadly)"
+echo "  avtloadly-patch Web UI: http://${DISPLAY_HOST}:${WEB_PORT}"
 if [ -n "${EXTERNAL_URL}" ]; then
-    echo "  Use this Anisette URL: ${TARGET_ANISETTE_URL}"
+    echo "  Use this Anisette URL:  ${TARGET_ANISETTE_URL}"
 elif [ "${EXPOSE}" = "true" ]; then
-    echo "  Use this Anisette URL: http://${DISPLAY_HOST}:${HOST_PORT}"
-    echo "  (Inside atvloadly, auto-set to: http://127.0.0.1:${PORT})"
+    echo "  Use this Anisette URL:  http://${DISPLAY_HOST}:${HOST_PORT}"
+    echo "  (Inside container, auto-set to: http://127.0.0.1:${PORT})"
 else
-    echo "  Anisette (private):    http://127.0.0.1:${PORT} (loopback only)"
+    echo "  Anisette (private):     http://127.0.0.1:${PORT} (loopback only)"
 fi
 echo "=================================================================="
 

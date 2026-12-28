@@ -1,6 +1,8 @@
-# atvloadly Appleseum Patch
+# avtloadly-patch
 
-A self-contained patch for [`bitxeno/atvloadly`](https://github.com/bitxeno/atvloadly) **v0.9.6** (with PlumeImpactor **v2.7.1-patch.24**) that fixes Apple ID login failures (`Authentication SRP error -29004`, [bitxeno/atvloadly#344](https://github.com/bitxeno/atvloadly/issues/344)) by auto-starting a local pure-Go macOS Anisette v3 server (`appleseum-anisette`) and AuthKit TLS relay right inside the Docker container.
+> **Originally created by [bitxeno](https://github.com/bitxeno) ([`bitxeno/atvloadly`](https://github.com/bitxeno/atvloadly)).**
+
+A patched build of [`bitxeno/atvloadly`](https://github.com/bitxeno/atvloadly) **v0.9.6** (with [`bitxeno/PlumeImpactor`](https://github.com/bitxeno/PlumeImpactor) **v2.7.1-patch.24**) that fixes Apple ID login failures (`Authentication SRP error -29004`, [bitxeno/atvloadly#344](https://github.com/bitxeno/atvloadly/issues/344)) by auto-starting a local pure-Go macOS Anisette v3 server (`appleseum-anisette`) and AuthKit TLS relay right inside the Docker container.
 
 Supports **Linux**, **OpenWrt**, **macOS**, and **Windows** (`amd64` / `arm64`).
 
@@ -10,15 +12,16 @@ Supports **Linux**, **OpenWrt**, **macOS**, and **Windows** (`amd64` / `arm64`).
 
 When you clone this repo, cd into it, and start the container (`./setup.sh`, `.\setup.ps1`, or `docker compose up -d`):
 - **Prebuilt multi-arch Docker images (`linux/amd64` + `linux/arm64`)** are published automatically to GHCR (`ghcr.io/wiizzz786/avtloadly-patch:latest`), so setup takes ~5 seconds with automatic fallback to local source builds (`--build` / `-Build` to force building locally)
-- **`atvloadly`** starts on port **`5533`** (`http://<your-ip>:5533`)
-- **Your local self-hosted Anisette v3 server** auto-starts on port **`6969`** (`http://<your-ip>:6969`) — automatically wired into `atvloadly` (`http://127.0.0.1:6969`), dynamically capturing Apple's live `X-Apple-I-MD-RINFO` during provisioning, and ready to use in SideStore, iloader, or other apps on your network
+- **`avtloadly-patch`** (Docker container name kept as `atvloadly` for seamless upgrades) starts on port **`5533`** (`http://<your-ip>:5533`)
+- **Your local self-hosted Anisette v3 server** auto-starts on port **`6969`** (`http://<your-ip>:6969`) — automatically wired into `avtloadly-patch` (`http://127.0.0.1:6969`), dynamically capturing Apple's live `X-Apple-I-MD-RINFO` during provisioning, and ready to use in SideStore, iloader, or other apps on your network
 - Startup logs immediately print the exact URLs to use:
   ```text
   ==================================================================
-    atvloadly + Appleseum Anisette v3 started!
-    atvloadly Web UI:      http://<your-ip>:5533
-    Use this Anisette URL: http://<your-ip>:6969
-    (Inside atvloadly, auto-set to: http://127.0.0.1:6969)
+    avtloadly-patch + Appleseum Anisette v3 started!
+    (Originally based on bitxeno/atvloadly)
+    avtloadly-patch Web UI: http://<your-ip>:5533
+    Use this Anisette URL:  http://<your-ip>:6969
+    (Inside container, auto-set to: http://127.0.0.1:6969)
   ==================================================================
   ```
   *(Pass `--private-anisette` / `-PrivateAnisette` or `EXPOSE_ANISETTE=false` if you prefer to keep Anisette private on loopback only.)*
@@ -224,10 +227,11 @@ cd PlumeImpactor && cargo build -p plumesign --release
 
 ---
 
-## Credits & Disclaimer
+## Credits & Attribution
 
-- [`bitxeno/atvloadly`](https://github.com/bitxeno/atvloadly) & [`bitxeno/PlumeImpactor`](https://github.com/bitxeno/PlumeImpactor)
-- [`hyperion-cs/appleseum`](https://github.com/hyperion-cs/appleseum) (Apache-2.0) — pure-Go ADI & AuthKit `httpx` implementation
-- [`nab138/isideload`](https://github.com/nab138/isideload) & community findings on [bitxeno/atvloadly#344](https://github.com/bitxeno/atvloadly/issues/344)
+- **Original app & upstream maintainer:** [**bitxeno**](https://github.com/bitxeno) — [`bitxeno/atvloadly`](https://github.com/bitxeno/atvloadly) & [`bitxeno/PlumeImpactor`](https://github.com/bitxeno/PlumeImpactor)
+- **Appleseum ADI & AuthKit TLS engine:** [**hyperion-cs**](https://github.com/hyperion-cs) — [`hyperion-cs/appleseum`](https://github.com/hyperion-cs/appleseum) (Apache-2.0)
+- **Community research:** [`nab138/isideload`](https://github.com/nab138/isideload) & contributors on [bitxeno/atvloadly#344](https://github.com/bitxeno/atvloadly/issues/344)
+- **Patch, self-hosted Anisette packaging & CI:** [**wiizzz786**](https://github.com/wiizzz786) — [`wiizzz786/avtloadly-patch`](https://github.com/wiizzz786/avtloadly-patch)
 
-Unofficial community workaround provided as-is under the MIT License. Use a dedicated burner Apple ID for sideloading.
+Unofficial community patch provided as-is under the MIT License. All credit for the original `atvloadly` application belongs to `bitxeno`. Use a dedicated burner Apple ID for sideloading.
