@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,18 +30,32 @@ import (
 )
 
 const (
-	defaultClientInfo = "<MacBookPro17,1> <Mac OS X;26.2.2;25C56> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-	defaultUserAgent  = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
-	defaultRinfo      = "50660608"
-	gsaUpstreamURL    = "https://gsa.apple.com/grandslam/GsService2"
-	clientTTL         = 5 * time.Minute
-	envelopeMagic     = "APSM"
-	envelopeVersion   = 1
+	defaultClientInfo      = "<MacBookPro17,1> <Mac OS X;26.2.2;25C56> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+	defaultUserAgent       = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
+	defaultRinfo           = "50660608"
+	gsaUpstreamURL         = "https://gsa.apple.com/grandslam/GsService2"
+	midStartProvisionURL   = "https://gsa.apple.com/grandslam/MidService/startMachineProvisioning"
+	midFinishProvisionURL  = "https://gsa.apple.com/grandslam/MidService/finishMachineProvisioning"
+	clientTTL              = 5 * time.Minute
+	selfTestCacheTTL       = 10 * time.Second
+	envelopeMagic          = "APSM"
+	envelopeVersion        = 1
 )
 
 type cachedClient struct {
 	client   *http.Client
 	lastUsed time.Time
+}
+
+type selfTestResult struct {
+	Status    string `json:"status"`
+	Rinfo     string `json:"rinfo,omitempty"`
+	ElapsedMs int64  `json:"elapsed_ms"`
+	MidBytes  int    `json:"mid_bytes,omitempty"`
+	OtpBytes  int    `json:"otp_bytes,omitempty"`
+	Cached    bool   `json:"cached,omitempty"`
+	Stage     string `json:"stage,omitempty"`
+	Message   string `json:"message,omitempty"`
 }
 
 var (
@@ -47,6 +64,10 @@ var (
 
 	rinfoMu        sync.RWMutex
 	lastKnownRinfo string
+
+	selfTestMu         sync.Mutex
+	lastSelfTestAt     time.Time
+	lastSelfTestResult *selfTestResult
 )
 
 func parseRinfoString(raw string) string {
@@ -499,6 +520,159 @@ func handleGSARelay(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
+func formatUUID(b [16]byte) string {
+	return fmt.Sprintf("%08X-%04X-%04X-%04X-%012X", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func midServicePost(ctx context.Context, client *http.Client, endpoint string, devID, localUser string, params map[string]any, at time.Time) (map[string]any, error) {
+	body, err := plist.Marshal(map[string]any{"Header": map[string]any{}, "Request": params}, plist.XMLFormat)
+	if err != nil {
+		return nil, err
+	}
+	reqCtx := httpx.WithProfile(ctx, httpx.AuthKit)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header = http.Header{
+		"User-Agent":              {envOr("ANISETTE_USER_AGENT", defaultUserAgent)},
+		"Accept":                  {"*/*"},
+		"Accept-Encoding":         {"gzip, deflate, br"},
+		"Accept-Language":         {"en-us"},
+		"Content-Type":            {"text/x-xml-plist"},
+		"X-Mme-Device-Id":         {devID},
+		"X-MMe-Client-Info":       {envOr("ANISETTE_CLIENT_INFO", defaultClientInfo)},
+		"X-Apple-I-MD-LU":         {localUser},
+		"X-Apple-Client-App-Name": {"Setup"},
+		"X-Apple-I-Client-Time":   {at.UTC().Format(time.RFC3339)},
+	}
+	resp, err := httpx.NoRedirect(client).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := readDecodedBody(resp)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var out map[string]any
+	if _, err := plist.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("decode plist: %w", err)
+	}
+	respMap, _ := out["Response"].(map[string]any)
+	if statusMap, ok := respMap["Status"].(map[string]any); ok {
+		if ec, exists := statusMap["ec"]; exists && fmt.Sprint(ec) != "0" {
+			return nil, fmt.Errorf("Apple rejected request (ec=%v, em=%v)", ec, statusMap["em"])
+		}
+	}
+	if len(respMap) == 0 {
+		return nil, fmt.Errorf("missing Response dictionary")
+	}
+	return respMap, nil
+}
+
+func runAppleSelfTest(ctx context.Context) selfTestResult {
+	start := time.Now()
+	var hostUUID [16]byte
+	if _, err := rand.Read(hostUUID[:]); err != nil {
+		return selfTestResult{Status: "error", Stage: "uuid", Message: err.Error(), ElapsedMs: time.Since(start).Milliseconds()}
+	}
+	luHash := sha256.Sum256(hostUUID[:])
+	localUser := hex.EncodeToString(luHash[:])
+	devID := formatUUID(hostUUID)
+
+	client := httpx.NewClient(nil)
+	defer client.CloseIdleConnections()
+
+	now := time.Now().UTC()
+	startResp, err := midServicePost(ctx, client, midStartProvisionURL, devID, localUser, map[string]any{}, now)
+	if err != nil {
+		return selfTestResult{Status: "error", Stage: "startMachineProvisioning", Message: err.Error(), ElapsedMs: time.Since(start).Milliseconds()}
+	}
+	spimB64, _ := startResp["spim"].(string)
+	spim, err := base64.StdEncoding.DecodeString(spimB64)
+	if err != nil || len(spim) == 0 {
+		return selfTestResult{Status: "error", Stage: "startMachineProvisioning", Message: "missing or invalid spim", ElapsedMs: time.Since(start).Milliseconds()}
+	}
+
+	pending, err := adi.BeginIdms(hostUUID, spim, time.Now().UTC())
+	if err != nil {
+		return selfTestResult{Status: "error", Stage: "adi.BeginIdms", Message: err.Error(), ElapsedMs: time.Since(start).Milliseconds()}
+	}
+	defer pending.Abort()
+
+	cpimB64 := base64.StdEncoding.EncodeToString(pending.ClientData())
+	finishResp, err := midServicePost(ctx, client, midFinishProvisionURL, devID, localUser, map[string]any{"cpim": cpimB64}, time.Now().UTC())
+	if err != nil {
+		return selfTestResult{Status: "error", Stage: "finishMachineProvisioning", Message: err.Error(), ElapsedMs: time.Since(start).Milliseconds()}
+	}
+	ptmB64, _ := finishResp["ptm"].(string)
+	tkB64, _ := finishResp["tk"].(string)
+	ptm, err1 := base64.StdEncoding.DecodeString(ptmB64)
+	tk, err2 := base64.StdEncoding.DecodeString(tkB64)
+	if err1 != nil || err2 != nil || len(ptm) == 0 || len(tk) == 0 {
+		return selfTestResult{Status: "error", Stage: "finishMachineProvisioning", Message: "missing or invalid ptm/tk", ElapsedMs: time.Since(start).Milliseconds()}
+	}
+
+	record, err := pending.Finish(ptm, tk)
+	if err != nil {
+		return selfTestResult{Status: "error", Stage: "adi.Finish", Message: err.Error(), ElapsedMs: time.Since(start).Milliseconds()}
+	}
+	mid, otp, err := record.Headers(time.Now().UTC())
+	if err != nil {
+		return selfTestResult{Status: "error", Stage: "adi.Headers", Message: err.Error(), ElapsedMs: time.Since(start).Milliseconds()}
+	}
+
+	rinfo := ""
+	if v, ok := finishResp["X-Apple-I-MD-RINFO"]; ok && v != nil {
+		rinfo = parseRinfoString(fmt.Sprint(v))
+		if rinfo != "" {
+			recordObservedRinfo(rinfo)
+		}
+	}
+	rinfo = resolveRinfo(rinfo)
+	elapsed := time.Since(start).Milliseconds()
+	log.Printf("appleseum-adi: live Apple self-test ok (rinfo=%s, %dms)", rinfo, elapsed)
+	return selfTestResult{
+		Status:    "ok",
+		Rinfo:     rinfo,
+		ElapsedMs: elapsed,
+		MidBytes:  len(mid),
+		OtpBytes:  len(otp),
+	}
+}
+
+func handleSelfTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "method not allowed"})
+		return
+	}
+	selfTestMu.Lock()
+	defer selfTestMu.Unlock()
+
+	if lastSelfTestResult != nil && time.Since(lastSelfTestAt) < selfTestCacheTTL {
+		cached := *lastSelfTestResult
+		cached.Cached = true
+		writeJSON(w, http.StatusOK, cached)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	res := runAppleSelfTest(ctx)
+	if res.Status == "ok" {
+		copyRes := res
+		lastSelfTestResult = &copyRes
+		lastSelfTestAt = time.Now()
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	writeJSON(w, http.StatusBadGateway, res)
+}
+
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"message": "method not allowed"})
@@ -518,6 +692,7 @@ func main() {
 	mux.HandleFunc("/health", handleHealth)
 	mux.HandleFunc("/v3/client_info", handleClientInfo)
 	mux.HandleFunc("/v3/get_headers", handleGetHeaders)
+	mux.HandleFunc("/v3/self_test", handleSelfTest)
 	mux.Handle("/v3/provisioning_session", websocket.Server{Handler: handleProvisioningWS})
 	mux.HandleFunc("/grandslam/GsService2", handleGSARelay)
 

@@ -37,6 +37,7 @@ jobs:
         run: |
           sh -n entrypoint-appleseum.sh
           sh -n setup.sh
+          sh -n install-macos.command
           python3 -m py_compile apply-v4.py patch-ui.py .github/scripts/check_upstream.py
 
       - name: Validate Docker Compose configurations
@@ -44,6 +45,7 @@ jobs:
           for f in docker-compose.yml docker-compose.openwrt.yml docker-compose.desktop.yml; do
             docker compose -f "$f" config -q
             docker compose -f "$f" --profile standalone-anisette config -q
+            docker compose -f "$f" --profile auto-update config -q
           done
 
       - name: Verify apply-v4.py applies cleanly and is idempotent

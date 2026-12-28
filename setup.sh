@@ -25,6 +25,8 @@ ANI_CONTAINER_PORT="${ANISETTE_PORT:-6969}"
 CLEAR_OLD_ANISETTE=false
 PLATFORM_OVERRIDE=""
 DOCTOR=false
+TEST_APPLE=false
+AUTO_UPDATE=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -73,6 +75,15 @@ while [ $# -gt 0 ]; do
       DOCTOR=true
       shift
       ;;
+    --test-apple)
+      TEST_APPLE=true
+      DOCTOR=true
+      shift
+      ;;
+    --auto-update)
+      AUTO_UPDATE=true
+      shift
+      ;;
     -h|--help)
       cat <<'EOF'
 Usage: ./setup.sh [options]
@@ -100,6 +111,10 @@ Options:
                           rinfo, and recent error logs. Exits 1 if a check fails.
                           With --native-mac: checks native macOS binaries, the
                           LaunchAgent, and Anisette /health instead of Docker.
+  --test-apple            With --doctor: also run a live provisioning handshake against
+                          Apple's servers (no Apple ID needed) via /v3/self_test.
+  --auto-update           Also start the opt-in Watchtower updater (--profile auto-update)
+                          to keep avtloadly-patch updated overnight automatically.
 EOF
       exit 0
       ;;
@@ -111,10 +126,11 @@ EOF
 done
 
 http_get() {
+  TIMEOUT="${2:-3}"
   if command -v curl >/dev/null 2>&1; then
-    curl -sf --max-time 3 "$1"
+    curl -sf --max-time "${TIMEOUT}" "$1"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO- -T 3 "$1"
+    wget -qO- -T "${TIMEOUT}" "$1"
   else
     return 1
   fi
@@ -214,6 +230,21 @@ run_doctor() {
     bad "${HEALTH_LABEL} does not answer"
   fi
 
+  if [ "${TEST_APPLE}" = "true" ]; then
+    if [ -n "${EXTERNAL_ANI_URL}" ]; then
+      APPLE_RES="$(http_get "${EXTERNAL_ANI_URL%/}/v3/self_test" 20 2>/dev/null || true)"
+    elif [ "${EXPOSE_ANI}" = "false" ]; then
+      APPLE_RES="$(docker exec atvloadly sh -c "curl -sf --max-time 20 http://127.0.0.1:${ANI_CONTAINER_PORT}/v3/self_test 2>/dev/null || wget -qO- -T 20 http://127.0.0.1:${ANI_CONTAINER_PORT}/v3/self_test 2>/dev/null" 2>/dev/null || true)"
+    else
+      APPLE_RES="$(http_get "http://127.0.0.1:${ANI_PORT}/v3/self_test" 20 2>/dev/null || true)"
+    fi
+    if printf '%s' "${APPLE_RES}" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+      ok "Live Apple provisioning handshake succeeded: ${APPLE_RES}"
+    else
+      bad "Live Apple provisioning handshake failed (${APPLE_RES:-no response — update image or check internet/Apple reachability})"
+    fi
+  fi
+
   LOGS="$(docker exec atvloadly sh -c 'tail -n 200 /data/appleseum-adi.log 2>/dev/null' 2>/dev/null || true)"
   if [ -z "${LOGS}" ]; then
     LOGS="$(docker logs --tail 200 atvloadly 2>&1 || true)"
@@ -275,6 +306,15 @@ run_native_doctor() {
     fi
   else
     bad "Anisette /health on port ${ANI_PORT} does not answer"
+  fi
+
+  if [ "${TEST_APPLE}" = "true" ]; then
+    APPLE_RES="$(http_get "http://127.0.0.1:${ANI_PORT}/v3/self_test" 20 2>/dev/null || true)"
+    if printf '%s' "${APPLE_RES}" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+      ok "Live Apple provisioning handshake succeeded: ${APPLE_RES}"
+    else
+      bad "Live Apple provisioning handshake failed (${APPLE_RES:-no response})"
+    fi
   fi
 
   echo ""
@@ -501,16 +541,22 @@ fi
 mv .env.new .env
 
 echo "==> Platform: ${PLATFORM} (${COMPOSE_FILE})"
+PROFILE_ARGS=""
+if [ "${AUTO_UPDATE}" = "true" ]; then
+  PROFILE_ARGS="--profile auto-update"
+  echo "==> Auto-updates enabled (Watchtower label-scoped daily check)."
+fi
 if [ "${FORCE_BUILD}" = "true" ]; then
   echo "==> Building & starting avtloadly-patch + local Appleseum Anisette v3 server from source..."
-  ${COMPOSE} -f "${COMPOSE_FILE}" up -d --build --remove-orphans --force-recreate
+  ${COMPOSE} -f "${COMPOSE_FILE}" ${PROFILE_ARGS} up -d --build --remove-orphans --force-recreate
 else
   echo "==> Pulling prebuilt multi-arch image (falling back to local build if unavailable)..."
-  if ${COMPOSE} -f "${COMPOSE_FILE}" pull atvloadly; then
-    ${COMPOSE} -f "${COMPOSE_FILE}" up -d --no-build --remove-orphans --force-recreate
+  if ${COMPOSE} -f "${COMPOSE_FILE}" ${PROFILE_ARGS} pull atvloadly; then
+    [ "${AUTO_UPDATE}" = "true" ] && ${COMPOSE} -f "${COMPOSE_FILE}" ${PROFILE_ARGS} pull watchtower || true
+    ${COMPOSE} -f "${COMPOSE_FILE}" ${PROFILE_ARGS} up -d --no-build --remove-orphans --force-recreate
   else
     echo "==> Prebuilt image unavailable — building locally from source..."
-    ${COMPOSE} -f "${COMPOSE_FILE}" up -d --build --remove-orphans --force-recreate
+    ${COMPOSE} -f "${COMPOSE_FILE}" ${PROFILE_ARGS} up -d --build --remove-orphans --force-recreate
   fi
 fi
 

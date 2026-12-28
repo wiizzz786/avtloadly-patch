@@ -8,13 +8,16 @@
   .\setup.ps1 -PrivateAnisette
   .\setup.ps1 -DataDir "C:\atvloadly\data" -ResetAnisette
   .\setup.ps1 -NativeBuild
-  .\setup.ps1 -Doctor
+  .\setup.ps1 -Doctor -TestApple
+  .\setup.ps1 -AutoUpdate
 #>
 param(
     [switch]$PrivateAnisette,
     [switch]$Build,
     [switch]$NativeBuild,
     [switch]$Doctor,
+    [switch]$TestApple,
+    [switch]$AutoUpdate,
     [string]$DataDir = "./data",
     [int]$Port = 5533,
     [int]$AnisettePort = 6969,
@@ -22,6 +25,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($TestApple) { $Doctor = $true }
 
 if ($Doctor) {
     $fail = 0
@@ -104,6 +109,26 @@ if ($Doctor) {
         }
     } else {
         Write-Fail "$healthLabel does not answer"
+    }
+
+    if ($TestApple) {
+        $appleBody = $null
+        if ($externalAniUrl) {
+            try {
+                $appleBody = (Invoke-WebRequest -UseBasicParsing -Uri "$($externalAniUrl.TrimEnd('/'))/v3/self_test" -TimeoutSec 20).Content
+            } catch { }
+        } elseif ($expose -eq "false") {
+            $appleBody = (docker exec atvloadly sh -c "curl -sf --max-time 20 http://127.0.0.1:${aniContainerPort}/v3/self_test 2>/dev/null || wget -qO- -T 20 http://127.0.0.1:${aniContainerPort}/v3/self_test 2>/dev/null" 2>$null) -join ""
+        } else {
+            try {
+                $appleBody = (Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:${aniPort}/v3/self_test" -TimeoutSec 20).Content
+            } catch { }
+        }
+        if ($appleBody -and ($appleBody -match '"status"\s*:\s*"ok"')) {
+            Write-Ok "Live Apple provisioning handshake succeeded: $($appleBody.Trim())"
+        } else {
+            Write-Fail "Live Apple provisioning handshake failed ($(if ($appleBody) { $appleBody.Trim() } else { 'no response' }))"
+        }
     }
 
     $logs = docker exec atvloadly sh -c "tail -n 200 /data/appleseum-adi.log 2>/dev/null" 2>$null
@@ -237,21 +262,29 @@ if (Test-Path $envPath) {
 
 Push-Location $PSScriptRoot
 try {
+    $profileArgs = @()
+    if ($AutoUpdate) {
+        $profileArgs = @("--profile", "auto-update")
+        Write-Host "==> Auto-updates enabled (Watchtower label-scoped daily check)."
+    }
     if ($Build) {
         Write-Host "==> Building & starting avtloadly-patch + local Appleseum Anisette v3 server from source..."
-        docker compose -f $composeFile up -d --build --remove-orphans --force-recreate
+        docker compose -f $composeFile @profileArgs up -d --build --remove-orphans --force-recreate
     } else {
         Write-Host "==> Pulling prebuilt multi-arch image (falling back to local build if unavailable)..."
         $prevPref = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        docker compose -f $composeFile pull atvloadly
+        docker compose -f $composeFile @profileArgs pull atvloadly
         $pullOk = ($LASTEXITCODE -eq 0)
+        if ($pullOk -and $AutoUpdate) {
+            docker compose -f $composeFile @profileArgs pull watchtower
+        }
         $ErrorActionPreference = $prevPref
         if ($pullOk) {
-            docker compose -f $composeFile up -d --no-build --remove-orphans --force-recreate
+            docker compose -f $composeFile @profileArgs up -d --no-build --remove-orphans --force-recreate
         } else {
             Write-Host "==> Prebuilt image unavailable — building locally from source..."
-            docker compose -f $composeFile up -d --build --remove-orphans --force-recreate
+            docker compose -f $composeFile @profileArgs up -d --build --remove-orphans --force-recreate
         }
     }
 

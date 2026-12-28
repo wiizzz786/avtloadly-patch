@@ -34,8 +34,8 @@ When you clone this repo, cd into it, and start the container (`./setup.sh`, `.\
 |---|---|---|---|
 | **Linux** (x86_64 / arm64, Raspberry Pi, NAS) | `./setup.sh` | `docker-compose.yml` | — |
 | **OpenWrt** (x86_64 / arm64 routers) | `./setup.sh` | `docker-compose.openwrt.yml` | — |
-| **macOS** (Intel / Apple Silicon) | `./setup.sh` | `docker-compose.desktop.yml` | `./setup.sh --native-mac` (`atvloadly.app`) |
-| **Windows 10/11** (x64 / arm64) | `.\setup.ps1` | `docker-compose.desktop.yml` | `.\setup.ps1 -NativeBuild` (`atvloadly.exe`) |
+| **macOS** (Intel / Apple Silicon) | `./setup.sh` or double-click `install-macos.command` | `docker-compose.desktop.yml` | `./setup.sh --native-mac` (`atvloadly.app`) |
+| **Windows 10/11** (x64 / arm64) | `.\setup.ps1` or double-click `install-windows.bat` | `docker-compose.desktop.yml` | `.\setup.ps1 -NativeBuild` (`atvloadly.exe`) |
 
 ---
 
@@ -119,17 +119,34 @@ Places `dist-windows\appleseum-anisette.exe`, `dist-windows\plumesign.exe`, and 
 
 ---
 
-## Self-Test (`--doctor` / `-Doctor`)
+## Self-Test (`--doctor` / `-Doctor` & Live Apple Handshake)
 
 Run one command to check the whole setup:
-- **Linux / OpenWrt / macOS:** `./setup.sh --doctor`
-- **Windows (PowerShell):** `.\setup.ps1 -Doctor`
+- **Linux / OpenWrt / macOS:** `./setup.sh --doctor` (add `--test-apple` for a live Apple provisioning handshake test — no Apple ID needed)
+- **Windows (PowerShell):** `.\setup.ps1 -Doctor` (add `-TestApple` for the live Apple handshake test)
 
-It loads your `.env`, checks Docker, Avahi/mDNS, the `atvloadly` container, Web UI `/api/version`, Anisette `/health` (including private loopback mode), the live `rinfo` value, and the last 200 log lines for login or Anisette errors. If `.env` sets `ANISETTE_URL`, it checks that external `/health` URL instead of the local port. It prints `[ OK ]`, `[FAIL]`, or `[WARN]` for each check, and exits with code 1 if a check fails.
+It loads your `.env`, checks Docker, Avahi/mDNS, the `atvloadly` container, Web UI `/api/version`, Anisette `/health` (including private loopback mode), the live `rinfo` value, and the last 200 log lines for login or Anisette errors. Passing `--test-apple` / `-TestApple` also calls `/v3/self_test` to run an end-to-end `midStartProvisioning` + `midFinishProvisioning` handshake against Apple's servers. If `.env` sets `ANISETTE_URL`, it checks that external `/health` URL instead of the local port. It prints `[ OK ]`, `[FAIL]`, or `[WARN]` for each check, and exits with code 1 if a check fails.
 
-On macOS, `./setup.sh --native-mac --doctor` checks the installed native binaries, the LaunchAgent, and Anisette `/health` instead of Docker.
+On macOS, `./setup.sh --native-mac --doctor` (or `--native-mac --doctor --test-apple`) checks the installed native binaries, the LaunchAgent, and Anisette `/health` instead of Docker.
 
 Re-running `./setup.sh` or `.\setup.ps1` keeps extra keys you added to `.env` (for example `ANISETTE_URL` or `PLUMESIGN_MAX_RETRIES`). Setup only rewrites the keys it manages.
+
+---
+
+## Opt-In Auto-Updates (`--profile auto-update`)
+
+To automatically pull new `avtloadly-patch` images overnight (checks daily at 4:00 AM, only updates containers labeled `com.centurylinklabs.watchtower.enable=true`, and cleans up old images):
+- **Linux / OpenWrt / macOS:** `./setup.sh --auto-update` (or `docker compose --profile auto-update up -d`)
+- **Windows (PowerShell):** `.\setup.ps1 -AutoUpdate`
+
+Customize the cron schedule via `AUTO_UPDATE_SCHEDULE` (6-field cron, default `0 0 4 * * *`).
+
+---
+
+## No-Terminal Launchers (macOS & Windows)
+
+- **Windows:** Double-click **`install-windows.bat`** (automatically bypasses PowerShell's execution policy prompt and opens a simple menu for Docker, Native binaries, Self-Test, or Auto-Updates).
+- **macOS:** Double-click **`install-macos.command`** in Finder for the same interactive menu (if macOS asks on first run, right-click → **Open**).
 
 ---
 

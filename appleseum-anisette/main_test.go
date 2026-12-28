@@ -72,3 +72,14 @@ func TestRinfoParsingAndEnvelope(t *testing.T) {
 		t.Fatalf("header GSA capture = %q", got)
 	}
 }
+
+func TestFormatUUID(t *testing.T) {
+	var b [16]byte
+	for i := range b {
+		b[i] = byte(i)
+	}
+	want := "00010203-0405-0607-0809-0A0B0C0D0E0F"
+	if got := formatUUID(b); got != want {
+		t.Fatalf("formatUUID = %q, want %q", got, want)
+	}
+}

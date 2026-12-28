@@ -26,7 +26,7 @@ RUN python3 /tmp/patch-ui.py /src && \
 # Stage 3: Build rebranded avtloadly-patch Go server binary (Debian glibc matches Ubuntu 22.04 target)
 FROM golang:bookworm AS atv-builder
 ARG ATVLOADLY_REF=v0.9.6
-ARG PATCH_VERSION=v1.1.1
+ARG PATCH_VERSION=v1.2.0
 COPY --from=web-builder /src /src
 WORKDIR /src
 RUN COMMIT="$(git rev-parse --verify HEAD 2>/dev/null || echo unknown)" && \

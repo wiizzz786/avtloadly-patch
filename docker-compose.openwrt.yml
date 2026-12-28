@@ -27,6 +27,8 @@ services:
       - /var/run/avahi-daemon:/var/run/avahi-daemon
     ulimits:
       core: 0
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
     restart: unless-stopped
 
   appleseum-anisette:
@@ -40,4 +42,21 @@ services:
     network_mode: host
     environment:
       - LISTEN_ADDR=0.0.0.0:${ANISETTE_HOST_PORT:-6969}
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+    restart: unless-stopped
+
+  # Optional: automatic overnight image updates (only updates containers labeled watchtower.enable=true)
+  # Run with: docker compose -f docker-compose.openwrt.yml --profile auto-update up -d
+  watchtower:
+    container_name: atvloadly-watchtower
+    profiles:
+      - auto-update
+    image: nickfedor/watchtower:latest
+    environment:
+      - WATCHTOWER_LABEL_ENABLE=true
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_SCHEDULE=${AUTO_UPDATE_SCHEDULE:-0 0 4 * * *}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped
