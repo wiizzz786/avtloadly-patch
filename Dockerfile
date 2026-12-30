@@ -36,6 +36,8 @@ RUN COMMIT="$(git rev-parse --verify HEAD 2>/dev/null || echo unknown)" && \
       -o /out/atvloadly .
 
 # Stage 4: Build patched plumesign
+# Keep ubuntu:22.04 pinned (not auto-bumped): plumesign.real dynamically links
+# against glibc matching bitxeno/atvloadly's Ubuntu 22.04 base image.
 FROM ubuntu:22.04 AS rust-builder
 ARG PLUME_REF=v2.7.1-patch.24
 ENV DEBIAN_FRONTEND=noninteractive

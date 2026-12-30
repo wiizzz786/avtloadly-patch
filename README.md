@@ -12,6 +12,7 @@ Supports **Linux**, **OpenWrt**, **macOS**, and **Windows** (`amd64` / `arm64`).
 
 When you clone this repo, cd into it, and start the container (`./setup.sh`, `.\setup.ps1`, or `docker compose up -d`):
 - **Prebuilt multi-arch Docker images (`linux/amd64` + `linux/arm64`)** are published automatically to GHCR (`ghcr.io/wiizzz786/avtloadly-patch:latest`), so setup takes ~5 seconds with automatic fallback to local source builds (`--build` / `-Build` to force building locally)
+- **Automatic updates every 6 hours** are enabled by default (Watchtower in Docker mode, or a native updater for macOS/Windows; pass `--no-auto-update` / `-NoAutoUpdate` to opt out)
 - **`avtloadly-patch`** (Docker container name kept as `atvloadly` for seamless upgrades) starts on port **`5533`** (`http://<your-ip>:5533`)
 - **Your local self-hosted Anisette v3 server** auto-starts on port **`6969`** (`http://<your-ip>:6969`) — automatically wired into `avtloadly-patch` (`http://127.0.0.1:6969`), dynamically capturing Apple's live `X-Apple-I-MD-RINFO` during provisioning, and ready to use in SideStore, iloader, or other apps on your network
 - Startup logs immediately print the exact URLs to use:
@@ -94,7 +95,7 @@ git clone https://github.com/wiizzz786/avtloadly-patch.git
 cd avtloadly-patch
 ./setup.sh --native-mac
 ```
-Downloads `appleseum-anisette`, `plumesign` (wrapper), and `plumesign.real` (Intel or Apple Silicon), installs a LaunchAgent (`com.appleseum.anisette` on port `6969`), and patches `/Applications/atvloadly.app/Contents/Resources/bin/plumesign` (original backed up as `plumesign.orig`). Set **Settings → Anisette Server** in `atvloadly.app` to `http://127.0.0.1:6969`, clear old Anisette data, and log in.
+Downloads `appleseum-anisette`, `plumesign` (wrapper), and `plumesign.real` (Intel or Apple Silicon), installs a LaunchAgent (`com.appleseum.anisette` on port `6969`), patches `/Applications/atvloadly.app/Contents/Resources/bin/plumesign` (original backed up as `plumesign.orig`), and sets up 6-hour auto-updates via `com.appleseum.autoupdate` (opt out with `--no-auto-update`). Set **Settings → Anisette Server** in `atvloadly.app` to `http://127.0.0.1:6969`, clear old Anisette data, and log in.
 
 ---
 
@@ -115,7 +116,7 @@ git clone https://github.com/wiizzz786/avtloadly-patch.git
 cd avtloadly-patch
 .\setup.ps1 -NativeBuild
 ```
-Places `dist-windows\appleseum-anisette.exe`, `dist-windows\plumesign.exe`, and `dist-windows\plumesign.real.exe`. Start `appleseum-anisette.exe`, replace the stock `plumesign.exe` in your `atvloadly` folder with both `plumesign.exe` and `plumesign.real.exe`, and set **Anisette Server** in `atvloadly` to `http://127.0.0.1:6969`.
+Places `dist-windows\appleseum-anisette.exe`, `dist-windows\plumesign.exe`, `dist-windows\plumesign.real.exe`, and `dist-windows\update-native.ps1`, and registers the 6-hour `AvtloadlyPatchAutoUpdate` Scheduled Task (opt out with `-NoAutoUpdate`). Start `appleseum-anisette.exe`, replace the stock `plumesign.exe` in your `atvloadly` folder with both `plumesign.exe` and `plumesign.real.exe`, and set **Anisette Server** in `atvloadly` to `http://127.0.0.1:6969`.
 
 ---
 
@@ -125,27 +126,33 @@ Run one command to check the whole setup:
 - **Linux / OpenWrt / macOS:** `./setup.sh --doctor` (add `--test-apple` for a live Apple provisioning handshake test — no Apple ID needed)
 - **Windows (PowerShell):** `.\setup.ps1 -Doctor` (add `-TestApple` for the live Apple handshake test)
 
-It loads your `.env`, checks Docker, Avahi/mDNS, the `atvloadly` container, Web UI `/api/version`, Anisette `/health` (including private loopback mode), the live `rinfo` value, and the last 200 log lines for login or Anisette errors. Passing `--test-apple` / `-TestApple` also calls `/v3/self_test` to run an end-to-end `midStartProvisioning` + `midFinishProvisioning` handshake against Apple's servers. If `.env` sets `ANISETTE_URL`, it checks that external `/health` URL instead of the local port. It prints `[ OK ]`, `[FAIL]`, or `[WARN]` for each check, and exits with code 1 if a check fails.
+It loads your `.env`, checks Docker, Avahi/mDNS, the `atvloadly` container, Watchtower auto-update status (non-failing `[ OK ]` / `[INFO]`), Web UI `/api/version`, Anisette `/health` (including private loopback mode), the live `rinfo` value, and the last 200 log lines for login or Anisette errors. Passing `--test-apple` / `-TestApple` also calls `/v3/self_test` to run an end-to-end `midStartProvisioning` + `midFinishProvisioning` handshake against Apple's servers. If `.env` sets `ANISETTE_URL`, it checks that external `/health` URL instead of the local port. It prints `[ OK ]`, `[FAIL]`, `[WARN]`, or `[INFO]` for each check, and exits with code 1 if a check fails.
 
-On macOS, `./setup.sh --native-mac --doctor` (or `--native-mac --doctor --test-apple`) checks the installed native binaries, the LaunchAgent, and Anisette `/health` instead of Docker.
+On macOS, `./setup.sh --native-mac --doctor` (or `--native-mac --doctor --test-apple`) checks the installed native binaries, saved release version, `com.appleseum.anisette` and `com.appleseum.autoupdate` LaunchAgents, and Anisette `/health` instead of Docker.
 
-Re-running `./setup.sh` or `.\setup.ps1` keeps extra keys you added to `.env` (for example `ANISETTE_URL` or `PLUMESIGN_MAX_RETRIES`). Setup only rewrites the keys it manages.
+Re-running `./setup.sh` or `.\setup.ps1` keeps extra keys you added to `.env` (for example `ANISETTE_URL`, `AUTO_UPDATE_SCHEDULE`, or `PLUMESIGN_MAX_RETRIES`). Setup only rewrites the keys it manages.
 
 ---
 
-## Opt-In Auto-Updates (`--profile auto-update`)
+## Automatic Updates (Enabled by Default)
 
-To automatically pull new `avtloadly-patch` images overnight (checks daily at 4:00 AM, only updates containers labeled `com.centurylinklabs.watchtower.enable=true`, and cleans up old images):
-- **Linux / OpenWrt / macOS:** `./setup.sh --auto-update` (or `docker compose --profile auto-update up -d`)
-- **Windows (PowerShell):** `.\setup.ps1 -AutoUpdate`
+Automatic updates run every **6 hours** by default when you install with `./setup.sh`, `.\setup.ps1`, `./setup.sh --native-mac`, or `.\setup.ps1 -NativeBuild`:
 
-Customize the cron schedule via `AUTO_UPDATE_SCHEDULE` (6-field cron, default `0 0 4 * * *`).
+- **Docker (Linux / OpenWrt / macOS / Windows):** Starts Watchtower (`--profile auto-update`, default `AUTO_UPDATE_SCHEDULE="0 0 */6 * * *"`), updating only containers labeled `com.centurylinklabs.watchtower.enable=true` and cleaning up old images.
+  - Opt out (and stop/remove any existing Watchtower container) with `./setup.sh --no-auto-update` or `.\setup.ps1 -NoAutoUpdate`.
+  - `--auto-update` / `-AutoUpdate` are still accepted for compatibility; raw `docker compose` still uses `docker compose --profile auto-update up -d`.
+- **Native macOS (`./setup.sh --native-mac`):** Installs `~/.local/bin/avtloadly-patch-updater` and the `com.appleseum.autoupdate` LaunchAgent (every 6 hours), which auto-updates from GitHub Releases and automatically re-patches `plumesign` if `atvloadly.app` updates.
+  - Trigger an immediate check with `./setup.sh --native-mac --update-now`.
+  - Opt out (and remove the LaunchAgent) with `./setup.sh --native-mac --no-auto-update`.
+- **Native Windows (`.\setup.ps1 -NativeBuild`):** Installs `dist-windows\update-native.ps1` and registers the `AvtloadlyPatchAutoUpdate` Scheduled Task (every 6 hours).
+  - Run `.\dist-windows\update-native.ps1` directly with optional `-AtvloadlyDir <path>` (saved for subsequent runs) and `-Force`.
+  - Opt out (and remove the Scheduled Task) with `.\setup.ps1 -NativeBuild -NoAutoUpdate`.
 
 ---
 
 ## No-Terminal Launchers (macOS & Windows)
 
-- **Windows:** Double-click **`install-windows.bat`** (automatically bypasses PowerShell's execution policy prompt and opens a simple menu for Docker, Native binaries, Self-Test, or Auto-Updates).
+- **Windows:** Double-click **`install-windows.bat`** (automatically bypasses PowerShell's execution policy prompt and opens a menu for Docker + Auto-Updates, Native App + Auto-Updates, Self-Test + Live Apple Handshake, or Docker without Auto-Updates).
 - **macOS:** Double-click **`install-macos.command`** in Finder for the same interactive menu (if macOS asks on first run, right-click → **Open**).
 
 ---
@@ -159,7 +166,7 @@ Customize the cron schedule via `AUTO_UPDATE_SCHEDULE` (6-field cron, default `0
 
 ## Prebuilt Native Binaries (GitHub Releases)
 
-Pushing a `v*` tag runs the **Build Native Binaries & Release** workflow. It builds and attaches these files to the GitHub Release:
+Pushing a `v*` tag (or an automated release triggered by **Check Upstream Updates**) runs the **Build Native Binaries & Release** workflow. It builds and attaches these files to the GitHub Release:
 
 - `native-macos-intel.tar.gz`: `appleseum-anisette`, `plumesign`, `plumesign.real` (x86_64)
 - `native-macos-arm64.tar.gz`: same three files (Apple Silicon)
@@ -171,7 +178,16 @@ Pushing a `v*` tag runs the **Build Native Binaries & Release** workflow. It bui
 
 ## Automatic Upstream Update Checks
 
-The **Check Upstream Updates** workflow runs every day and on manual dispatch. It reads the latest `bitxeno/atvloadly` and `bitxeno/PlumeImpactor` releases. If a newer tag exists, it updates the version pins and opens a pull request. The Docker build workflow tests the new pins on that pull request. To let CI run on these automated pull requests, add a repository secret `UPSTREAM_PR_TOKEN` (a personal access token with `repo` scope).
+The **Check Upstream Updates** workflow (`.github/workflows/upstream-watch.yml`) runs every **6 hours** (`17 */6 * * *`) and on manual dispatch (with an optional `dry_run` mode). It checks all upstream sources:
+
+- `bitxeno/atvloadly` (latest release tag, verified to exist on Docker Hub before bumping)
+- `bitxeno/PlumeImpactor` / `plumesign` (latest release including prereleases)
+- `hyperion-cs/appleseum` (latest commit touching `applekit/`)
+- `alpine` 3.x base image in `Dockerfile.anisette`
+- `node` Active LTS base image in `Dockerfile` (verified on Docker Hub; `ubuntu:22.04` remains pinned for glibc compatibility)
+- Weekly **Dependabot** updates for GitHub Actions (`.github/dependabot.yml`)
+
+When an update is detected, the workflow runs full pre-push verification: shell/Python syntax checks, unit tests, `docker compose config` validation across all compose files and profiles, `apply-v4.py` and `patch-ui.py` clean apply + idempotency checks, `go vet` / `go test`, and Docker smoke builds. If **all checks pass**, it automatically commits to `main`, tags the next semver release (`vX.Y.Z`), and invokes `docker-publish.yml` and `native-release.yml` via `workflow_call` (no custom PAT needed). If **any check fails**, it opens or updates a pull request (`chore/upstream-update`) instead of breaking `main`.
 
 ---
 
@@ -228,6 +244,7 @@ cd PlumeImpactor && cargo build -p plumesign --release
 | `PLUMESIGN_MAX_RETRIES` | `12` | Max login attempts the wrapper makes on `-29004` / transient `502`/`503`/network errors. |
 | `PLUMESIGN_LOGIN_ATTEMPTS` | `12` | Max `-29004` retries inside `plumesign.real` when it runs without the wrapper. The wrapper sets it to `1` and keeps its own loop. |
 | `FORCE_LOCAL_ANISETTE` | `true` | Auto-writes `/data/PlumeImpactor/anisette.json` on startup. |
+| `AUTO_UPDATE_SCHEDULE` | `0 0 */6 * * *` | 6-field cron schedule used by Watchtower for Docker auto-updates (default: every 6 hours). |
 
 ---
 

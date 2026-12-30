@@ -1,49 +1,289 @@
 name: Check Upstream Updates
 
-# Checks bitxeno/atvloadly and bitxeno/PlumeImpactor for new releases.
-# When a new tag exists, it bumps the version pins and opens a pull request.
-# The Docker build workflow tests the new pins on that pull request.
-# Note: GitHub does not run workflows on pull requests opened with GITHUB_TOKEN.
-# Add a repo secret UPSTREAM_PR_TOKEN (a PAT with repo scope) to enable CI on the PR.
+# Periodically checks bitxeno/atvloadly, bitxeno/PlumeImpactor, hyperion-cs/appleseum,
+# alpine 3.x, and Node.js Active LTS for updates.
+# When updates are detected, runs full verification (syntax, unit tests, compose config,
+# patch idempotency, Go tests, and Docker smoke builds) BEFORE touching main:
+#   - All checks pass: commits, tags next semver release, pushes main + tag, and invokes
+#     docker-publish.yml and native-release.yml via workflow_call (no custom PAT required).
+#   - Any check fails: opens/updates PR branch chore/upstream-update explaining the failure
+#     so main is never broken.
 
 on:
   schedule:
-    - cron: "17 4 * * *"
+    - cron: "17 */6 * * *"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check and verify updates without pushing, tagging, or opening a PR"
+        required: false
+        type: boolean
+        default: false
 
-permissions:
-  contents: write
-  pull-requests: write
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
 
 jobs:
   check:
-    name: Check for new upstream releases
+    name: Check, Verify & Auto-Release Upstream Updates
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      updated: ${{ steps.publish.outputs.updated || 'false' }}
+      published_tag: ${{ steps.publish.outputs.published_tag || '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_PR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - name: Update version pins
+      - name: Check upstream releases and update version pins
+        id: check_upstream
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 .github/scripts/check_upstream.py
+        run: python3 .github/scripts/check_upstream.py --bump-version
 
-      - name: Open pull request if pins changed
+      - name: Set up Go
+        if: steps.check_upstream.outputs.changed == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version: "stable"
+          cache: false
+
+      - name: Set up Docker Buildx
+        if: steps.check_upstream.outputs.changed == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Read updated upstream pins from Dockerfile
+        if: steps.check_upstream.outputs.changed == 'true'
+        id: pins
+        run: |
+          PLUME_REF="$(sed -n 's/^ARG PLUME_REF=//p' Dockerfile | head -n 1)"
+          ATVLOADLY_REF="$(sed -n 's/^ARG ATVLOADLY_REF=//p' Dockerfile | head -n 1)"
+          APPLESEUM_REF="$(sed -n 's/^ARG APPLESEUM_REF=//p' Dockerfile | head -n 1)"
+          echo "plume_ref=${PLUME_REF}" >> "${GITHUB_OUTPUT}"
+          echo "atvloadly_ref=${ATVLOADLY_REF}" >> "${GITHUB_OUTPUT}"
+          echo "appleseum_ref=${APPLESEUM_REF}" >> "${GITHUB_OUTPUT}"
+          echo "Verifying PLUME_REF=${PLUME_REF}, ATVLOADLY_REF=${ATVLOADLY_REF}, APPLESEUM_REF=${APPLESEUM_REF}"
+
+      - name: Verify shell/Python syntax and check_upstream unit tests
+        if: steps.check_upstream.outputs.changed == 'true'
+        id: verify_syntax_tests
+        continue-on-error: true
+        env:
+          PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          sh -n entrypoint-appleseum.sh setup.sh install-macos.command
+          python3 -m py_compile apply-v4.py patch-ui.py .github/scripts/check_upstream.py .github/scripts/test_check_upstream.py
+          python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
+
+      - name: Verify Docker Compose configurations
+        if: steps.check_upstream.outputs.changed == 'true'
+        id: verify_compose
+        continue-on-error: true
+        run: |
+          for f in docker-compose.yml docker-compose.openwrt.yml docker-compose.desktop.yml; do
+            docker compose -f "$f" config -q
+            docker compose -f "$f" --profile standalone-anisette config -q
+            docker compose -f "$f" --profile auto-update config -q
+          done
+
+      - name: Verify apply-v4.py clean apply and idempotency
+        if: steps.check_upstream.outputs.changed == 'true'
+        id: verify_apply_v4
+        continue-on-error: true
+        env:
+          PLUME_REF: ${{ steps.pins.outputs.plume_ref }}
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/plume-verify"
+          rm -rf "$WORK"
+          git clone --depth 1 --branch "${PLUME_REF}" https://github.com/bitxeno/PlumeImpactor "$WORK"
+          python3 apply-v4.py "$WORK"
+          OUT="$(python3 apply-v4.py "$WORK")"
+          echo "$OUT"
+          echo "$OUT" | grep -q "0 change(s) applied"
+
+      - name: Verify patch-ui.py clean apply and idempotency
+        if: steps.check_upstream.outputs.changed == 'true'
+        id: verify_patch_ui
+        continue-on-error: true
+        env:
+          ATVLOADLY_REF: ${{ steps.pins.outputs.atvloadly_ref }}
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/atvloadly-ui-verify"
+          rm -rf "$WORK"
+          git clone --depth 1 --branch "${ATVLOADLY_REF}" https://github.com/bitxeno/atvloadly "$WORK"
+          python3 patch-ui.py "$WORK"
+          OUT="$(python3 patch-ui.py "$WORK")"
+          echo "$OUT"
+          echo "$OUT" | grep -q "0 change(s) applied"
+
+      - name: Verify Go vet and unit tests on updated Appleseum ref
+        if: steps.check_upstream.outputs.changed == 'true'
+        id: verify_go
+        continue-on-error: true
+        env:
+          APPLESEUM_REF: ${{ steps.pins.outputs.appleseum_ref }}
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/appleseum-verify"
+          rm -rf "$WORK"
+          git init "$WORK"
+          git -C "$WORK" remote add origin https://github.com/hyperion-cs/appleseum.git
+          git -C "$WORK" fetch --depth 1 origin "${APPLESEUM_REF}"
+          git -C "$WORK" checkout --detach FETCH_HEAD
+          mkdir -p "$WORK/applekit/cmd/anisette-v3" "$WORK/applekit/cmd/plumesign-wrapper"
+          cp appleseum-anisette/main.go appleseum-anisette/main_test.go "$WORK/applekit/cmd/anisette-v3/"
+          cp plumesign-wrapper/main.go plumesign-wrapper/main_test.go "$WORK/applekit/cmd/plumesign-wrapper/"
+          cd "$WORK/applekit"
+          go vet ./cmd/anisette-v3 ./cmd/plumesign-wrapper
+          go test -v ./cmd/anisette-v3 ./cmd/plumesign-wrapper
+
+      - name: Smoke-build Dockerfile (linux/amd64, no push)
+        if: steps.check_upstream.outputs.changed == 'true'
+        id: verify_docker_main
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          build-args: |
+            PATCH_VERSION=${{ steps.check_upstream.outputs.next_tag }}
+          cache-from: type=gha,scope=atvloadly-amd64
+
+      - name: Smoke-build Dockerfile.anisette (linux/amd64, no push)
+        if: steps.check_upstream.outputs.changed == 'true'
+        id: verify_docker_anisette
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.anisette
+          platforms: linux/amd64
+          load: true
+          push: false
+          cache-from: type=gha,scope=anisette-amd64
+
+      - name: Summarize verification gate
+        if: steps.check_upstream.outputs.changed == 'true'
+        id: verify
+        env:
+          OUT_SYNTAX: ${{ steps.verify_syntax_tests.outcome }}
+          OUT_COMPOSE: ${{ steps.verify_compose.outcome }}
+          OUT_APPLY_V4: ${{ steps.verify_apply_v4.outcome }}
+          OUT_PATCH_UI: ${{ steps.verify_patch_ui.outcome }}
+          OUT_GO: ${{ steps.verify_go.outcome }}
+          OUT_DOCKER_MAIN: ${{ steps.verify_docker_main.outcome }}
+          OUT_DOCKER_ANISETTE: ${{ steps.verify_docker_anisette.outcome }}
+        run: |
+          FAILED=""
+          check_step() {
+            if [ "$2" != "success" ]; then
+              FAILED="${FAILED}${FAILED:+, }$1 ($2)"
+            fi
+          }
+          check_step "syntax & unit tests" "${OUT_SYNTAX}"
+          check_step "docker compose config" "${OUT_COMPOSE}"
+          check_step "apply-v4.py patch" "${OUT_APPLY_V4}"
+          check_step "patch-ui.py patch" "${OUT_PATCH_UI}"
+          check_step "go vet & unit tests" "${OUT_GO}"
+          check_step "Dockerfile smoke build" "${OUT_DOCKER_MAIN}"
+          check_step "Dockerfile.anisette smoke build" "${OUT_DOCKER_ANISETTE}"
+
+          if [ -z "${FAILED}" ]; then
+            echo "passed=true" >> "${GITHUB_OUTPUT}"
+            echo "failed_checks=" >> "${GITHUB_OUTPUT}"
+            echo "All verification checks passed."
+          else
+            echo "passed=false" >> "${GITHUB_OUTPUT}"
+            echo "failed_checks=${FAILED}" >> "${GITHUB_OUTPUT}"
+            echo "Verification failed: ${FAILED}" >&2
+          fi
+
+      - name: Commit, tag, and push verified update to main
+        if: steps.check_upstream.outputs.changed == 'true' && steps.verify.outputs.passed == 'true' && inputs.dry_run != true && inputs.dry_run != 'true'
+        id: publish
+        env:
+          NEXT_TAG: ${{ steps.check_upstream.outputs.next_tag }}
+          CHANGES_SUMMARY: ${{ steps.check_upstream.outputs.changes_summary }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u
+          if git diff --cached --quiet; then
+            echo "No staged changes to commit."
+            echo "updated=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          [ -n "${NEXT_TAG}" ] || { echo "Error: NEXT_TAG is empty" >&2; exit 1; }
+          git commit -m "chore: auto-update upstream (${CHANGES_SUMMARY})"
+          git tag -a "${NEXT_TAG}" -m "Release ${NEXT_TAG}: auto-update upstream (${CHANGES_SUMMARY})"
+          git push origin HEAD:main "refs/tags/${NEXT_TAG}"
+          echo "updated=true" >> "${GITHUB_OUTPUT}"
+          echo "published_tag=${NEXT_TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Open fallback PR when verification fails
+        if: steps.check_upstream.outputs.changed == 'true' && steps.verify.outputs.passed != 'true' && inputs.dry_run != true && inputs.dry_run != 'true'
         uses: peter-evans/create-pull-request@v6
         with:
           token: ${{ secrets.UPSTREAM_PR_TOKEN || secrets.GITHUB_TOKEN }}
           branch: chore/upstream-update
           delete-branch: true
           labels: upstream
-          title: "chore: update upstream atvloadly / PlumeImpactor pins"
-          commit-message: "chore: update upstream atvloadly / PlumeImpactor pins"
+          title: "chore: upstream update failed verification (${{ steps.check_upstream.outputs.changes_summary }})"
+          commit-message: "chore: update upstream pins (${{ steps.check_upstream.outputs.changes_summary }})"
           body: |
-            An upstream release was detected by the scheduled check.
+            An upstream update was detected by the scheduled check, but **automatic verification failed**, so `main` was left untouched.
 
-            This PR updates the version pins in `Dockerfile`, `setup.sh`, `setup.ps1`, `README.md`, and CI/release workflows.
-            The Docker build workflow runs on this PR to test the new versions.
+            - **Detected updates:** `${{ steps.check_upstream.outputs.changes_summary }}`
+            - **Planned tag:** `${{ steps.check_upstream.outputs.next_tag }}`
+            - **Failed verification check(s):** `${{ steps.verify.outputs.failed_checks }}`
+            - **Workflow run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            Please inspect the failed check(s), update patches (`apply-v4.py` / `patch-ui.py` / Go code) as needed, and merge once CI passes.
+
+      - name: Fail job if verification did not pass
+        if: steps.check_upstream.outputs.changed == 'true' && steps.verify.outputs.passed != 'true'
+        run: |
+          echo "Upstream update verification failed: ${{ steps.verify.outputs.failed_checks }}" >&2
+          exit 1
+
+  publish-docker:
+    name: Publish Multi-Arch Docker Images
+    needs: check
+    if: needs.check.outputs.updated == 'true'
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      ref: ${{ needs.check.outputs.published_tag }}
+      tag: ${{ needs.check.outputs.published_tag }}
+    permissions:
+      contents: read
+      packages: write
+
+  publish-native:
+    name: Publish Native Binaries & GitHub Release
+    needs: check
+    if: needs.check.outputs.updated == 'true'
+    uses: ./.github/workflows/native-release.yml
+    with:
+      ref: ${{ needs.check.outputs.published_tag }}
+      tag: ${{ needs.check.outputs.published_tag }}
+    permissions:
+      contents: write

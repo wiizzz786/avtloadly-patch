@@ -27,9 +27,21 @@ on:
       - "appleseum-anisette/**"
       - "plumesign-wrapper/**"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref (branch, tag, or SHA) to check out"
+        required: false
+        type: string
+        default: ""
+      tag:
+        description: "Release tag (e.g. v1.2.1) to apply as PATCH_VERSION and Docker semver tags"
+        required: false
+        type: string
+        default: ""
 
 concurrency:
-  group: docker-publish-${{ github.ref }}
+  group: docker-publish-${{ inputs.tag || inputs.ref || github.ref_name }}
   cancel-in-progress: true
 
 env:
@@ -74,12 +86,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
       - name: Determine patch release version
         id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+          if [ -n "${INPUT_TAG}" ]; then
+            VER="${INPUT_TAG}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             VER="${GITHUB_REF_NAME}"
           else
             VER="$(git describe --tags --abbrev=0 2>/dev/null || echo v1.1.0)"
@@ -183,16 +200,53 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Checkout repository (for tag metadata)
+        if: inputs.ref != '' || inputs.tag != ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - name: Compute manifest tag rules
+        id: reltags
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "${INPUT_TAG}" ]; then
+            SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+            CLEAN="${INPUT_TAG#v}"
+            MAJOR_MINOR="$(printf '%s' "${CLEAN}" | awk -F. '{if (NF >= 2) print $1 "." $2}')"
+            {
+              echo "tags<<EOF"
+              echo "type=raw,value=latest"
+              echo "type=raw,value=sha-${SHORT_SHA}"
+              echo "type=raw,value=${INPUT_TAG}"
+              if [ "${CLEAN}" != "${INPUT_TAG}" ] && [ -n "${CLEAN}" ]; then
+                echo "type=raw,value=${CLEAN}"
+              fi
+              if [ -n "${MAJOR_MINOR}" ]; then
+                echo "type=raw,value=${MAJOR_MINOR}"
+              fi
+              echo "EOF"
+            } >> "${GITHUB_OUTPUT}"
+          else
+            {
+              echo "tags<<EOF"
+              echo "type=raw,value=latest,enable={{is_default_branch}}"
+              echo "type=sha,prefix=sha-"
+              echo "type=semver,pattern={{version}}"
+              echo "type=semver,pattern=v{{version}}"
+              echo "type=semver,pattern={{major}}.{{minor}}"
+              echo "EOF"
+            } >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Generate manifest tags
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ steps.img.outputs.name }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+          tags: ${{ steps.reltags.outputs.tags }}
 
       - name: Create and push multi-arch manifest
         working-directory: /tmp/digests

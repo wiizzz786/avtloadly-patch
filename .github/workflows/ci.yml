@@ -38,7 +38,10 @@ jobs:
           sh -n entrypoint-appleseum.sh
           sh -n setup.sh
           sh -n install-macos.command
-          python3 -m py_compile apply-v4.py patch-ui.py .github/scripts/check_upstream.py
+          python3 -m py_compile apply-v4.py patch-ui.py .github/scripts/check_upstream.py .github/scripts/test_check_upstream.py
+
+      - name: Run check_upstream unit tests
+        run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
 
       - name: Validate Docker Compose configurations
         run: |

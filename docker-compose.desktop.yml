@@ -45,8 +45,9 @@ services:
       - "com.centurylinklabs.watchtower.enable=true"
     restart: unless-stopped
 
-  # Optional: automatic overnight image updates (only updates containers labeled watchtower.enable=true)
-  # Run with: docker compose -f docker-compose.desktop.yml --profile auto-update up -d
+  # Automatic image updates every 6 hours (only updates containers labeled watchtower.enable=true)
+  # Enabled by default in ./setup.sh and .\setup.ps1 (opt out with --no-auto-update / -NoAutoUpdate)
+  # Or run directly with: docker compose -f docker-compose.desktop.yml --profile auto-update up -d
   watchtower:
     container_name: atvloadly-watchtower
     profiles:
@@ -55,7 +56,7 @@ services:
     environment:
       - WATCHTOWER_LABEL_ENABLE=true
       - WATCHTOWER_CLEANUP=true
-      - WATCHTOWER_SCHEDULE=${AUTO_UPDATE_SCHEDULE:-0 0 4 * * *}
+      - WATCHTOWER_SCHEDULE=${AUTO_UPDATE_SCHEDULE:-0 0 */6 * * *}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     restart: unless-stopped

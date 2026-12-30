@@ -6,7 +6,8 @@
 # self-hosted Appleseum Anisette v3 server auto-started and exposed on port 6969.
 #
 # Usage:
-#   ./setup.sh                        # Auto-detect OS, auto-start avtloadly-patch + local Anisette (:6969)
+#   ./setup.sh                        # Auto-detect OS, start avtloadly-patch + Anisette (:6969) + auto-updates (6h)
+#   ./setup.sh --no-auto-update       # Start without automatic periodic updates
 #   ./setup.sh --private-anisette     # Keep Anisette private on loopback (not exposed on LAN)
 #   ./setup.sh --data-dir /path/data  # Reuse an existing atvloadly data directory
 #   ./setup.sh --native-mac           # Install native macOS binaries & patch /Applications/atvloadly.app
@@ -26,7 +27,8 @@ CLEAR_OLD_ANISETTE=false
 PLATFORM_OVERRIDE=""
 DOCTOR=false
 TEST_APPLE=false
-AUTO_UPDATE=false
+AUTO_UPDATE=true
+UPDATE_NOW=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -84,6 +86,14 @@ while [ $# -gt 0 ]; do
       AUTO_UPDATE=true
       shift
       ;;
+    --no-auto-update)
+      AUTO_UPDATE=false
+      shift
+      ;;
+    --update-now)
+      UPDATE_NOW=true
+      shift
+      ;;
     -h|--help)
       cat <<'EOF'
 Usage: ./setup.sh [options]
@@ -91,9 +101,9 @@ Usage: ./setup.sh [options]
 Supported platforms: Linux (x86_64/arm64), OpenWrt (ash), macOS (Intel/Apple Silicon).
 For Windows, run: .\setup.ps1
 
-By default, starts avtloadly-patch (:5533, container name: atvloadly) AND
+By default, starts avtloadly-patch (:5533, container name: atvloadly),
 auto-starts the local self-hosted Appleseum Anisette v3 server (:6969) inside
-the container, printing the exact URLs to use.
+the container, and enables periodic auto-updates every 6 hours.
 (Originally based on bitxeno/atvloadly.)
 
 Options:
@@ -105,16 +115,20 @@ Options:
   --anisette-port <port>  Host port for self-hosted Anisette v3 server (default: 6969).
   --reset-anisette        Clear cached /data/PlumeImpactor/anisette/* before login.
   --native-mac            Install native macOS binaries (prebuilt from GitHub Releases,
-                          or built from source with Go & Rust) and patch
-                          /Applications/atvloadly.app without Docker.
+                          or built from source with Go & Rust), patch
+                          /Applications/atvloadly.app, and install a 6-hour LaunchAgent
+                          auto-updater (unless --no-auto-update is passed).
   --doctor                Run a self-test: Docker, Avahi/mDNS, ports, /health, live
-                          rinfo, and recent error logs. Exits 1 if a check fails.
-                          With --native-mac: checks native macOS binaries, the
-                          LaunchAgent, and Anisette /health instead of Docker.
+                          rinfo, auto-updater status, and recent error logs. Exits 1 if
+                          a required check fails. With --native-mac: checks native macOS
+                          binaries, LaunchAgents, version, and Anisette /health.
   --test-apple            With --doctor: also run a live provisioning handshake against
                           Apple's servers (no Apple ID needed) via /v3/self_test.
-  --auto-update           Also start the opt-in Watchtower updater (--profile auto-update)
-                          to keep avtloadly-patch updated overnight automatically.
+  --auto-update           Enable automatic periodic updates every 6 hours (default).
+  --no-auto-update        Disable automatic periodic updates (do not start Watchtower;
+                          with --native-mac, remove the auto-update LaunchAgent).
+  --update-now            Check for and apply updates immediately (with --native-mac,
+                          runs ~/.local/bin/avtloadly-patch-updater right away).
 EOF
       exit 0
       ;;
@@ -128,12 +142,25 @@ done
 http_get() {
   TIMEOUT="${2:-3}"
   if command -v curl >/dev/null 2>&1; then
-    curl -sf --max-time "${TIMEOUT}" "$1"
+    curl -sfL --max-time "${TIMEOUT}" "$1"
   elif command -v wget >/dev/null 2>&1; then
     wget -qO- -T "${TIMEOUT}" "$1"
   else
     return 1
   fi
+}
+
+fetch_latest_release_tag() {
+  API_URL="${ATVLOADLY_PATCH_RELEASE_API:-https://api.github.com/repos/wiizzz786/avtloadly-patch/releases/latest}"
+  if command -v curl >/dev/null 2>&1; then
+    JSON="$(curl -fsSL --max-time 15 -H "Accept: application/vnd.github+json" -H "User-Agent: avtloadly-patch-setup" "${API_URL}" 2>/dev/null || true)"
+  elif command -v wget >/dev/null 2>&1; then
+    JSON="$(wget -qO- -T 15 "${API_URL}" 2>/dev/null || true)"
+  else
+    JSON=""
+  fi
+  [ -n "${JSON}" ] || return 0
+  printf '%s' "${JSON}" | tr '{},' '\n\n\n' | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
 }
 
 read_env_key() {
@@ -193,6 +220,12 @@ run_doctor() {
     ok "Container 'atvloadly' is running"
   else
     bad "Container 'atvloadly' is not running (run ./setup.sh)"
+  fi
+
+  if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx atvloadly-watchtower; then
+    ok "Auto-updater (Watchtower) is running"
+  else
+    echo "  [INFO] Auto-updater (Watchtower) is not running (enable with ./setup.sh --auto-update)"
   fi
 
   if http_get "http://127.0.0.1:${WEB_PORT}/api/version" >/dev/null 2>&1; then
@@ -295,6 +328,19 @@ run_native_doctor() {
     bad "LaunchAgent com.appleseum.anisette is not loaded (run ./setup.sh --native-mac)"
   fi
 
+  STATE_DIR="${HOME}/.local/share/avtloadly-patch"
+  if [ -f "${STATE_DIR}/version" ]; then
+    ok "Installed avtloadly-patch version: $(cat "${STATE_DIR}/version" 2>/dev/null)"
+  else
+    echo "  [INFO] Installed avtloadly-patch version: unknown (run ./setup.sh --native-mac)"
+  fi
+
+  if launchctl list 2>/dev/null | grep -q com.appleseum.autoupdate; then
+    ok "Auto-updater LaunchAgent com.appleseum.autoupdate is loaded"
+  else
+    echo "  [INFO] Auto-updater LaunchAgent com.appleseum.autoupdate is not loaded (enable with ./setup.sh --native-mac)"
+  fi
+
   HEALTH="$(http_get "http://127.0.0.1:${ANI_PORT}/health" 2>/dev/null || true)"
   if [ -n "${HEALTH}" ]; then
     ok "Anisette /health on port ${ANI_PORT}: ${HEALTH}"
@@ -373,6 +419,14 @@ if [ "${NATIVE_MAC}" = "true" ]; then
     echo "Error: --native-mac is only supported on macOS." >&2
     exit 1
   fi
+  if [ "${DOCTOR}" = "true" ]; then
+    run_native_doctor
+  fi
+  if [ "${UPDATE_NOW}" = "true" ] && [ -x "${HOME}/.local/bin/avtloadly-patch-updater" ]; then
+    echo "==> Running native macOS auto-updater now..."
+    "${HOME}/.local/bin/avtloadly-patch-updater"
+    exit $?
+  fi
   APP_BIN_DIR="/Applications/atvloadly.app/Contents/Resources/bin"
   if [ ! -f "${APP_BIN_DIR}/plumesign" ]; then
     echo "Error: /Applications/atvloadly.app not found. Install it first (brew install --cask bitxeno/tap/atvloadly)." >&2
@@ -387,14 +441,23 @@ if [ "${NATIVE_MAC}" = "true" ]; then
   ARCH_NAME="intel"
   [ "$(uname -m)" = "arm64" ] && ARCH_NAME="arm64"
   RELEASE_BASE="${ATVLOADLY_PATCH_RELEASE_URL:-https://github.com/wiizzz786/avtloadly-patch/releases/latest/download}"
-  if command -v curl >/dev/null 2>&1 && curl -fsSL --max-time 120 "${RELEASE_BASE}/native-macos-${ARCH_NAME}.tar.gz" -o "${WORK}/prebuilt.tar.gz" 2>/dev/null; then
-    mkdir -p "${WORK}/prebuilt"
-    if tar -xzf "${WORK}/prebuilt.tar.gz" -C "${WORK}/prebuilt" 2>/dev/null && \
-       [ -f "${WORK}/prebuilt/appleseum-anisette" ] && \
-       [ -f "${WORK}/prebuilt/plumesign" ] && \
-       [ -f "${WORK}/prebuilt/plumesign.real" ]; then
-      cp "${WORK}/prebuilt/appleseum-anisette" "${WORK}/prebuilt/plumesign" "${WORK}/prebuilt/plumesign.real" "${OUT}/"
-      echo "==> Using prebuilt macOS (${ARCH_NAME}) binaries from GitHub Releases."
+  INSTALLED_VERSION=""
+  if command -v curl >/dev/null 2>&1; then
+    EFFECTIVE_URL="$(curl -fsSL --max-time 120 -w '%{url_effective}' "${RELEASE_BASE}/native-macos-${ARCH_NAME}.tar.gz" -o "${WORK}/prebuilt.tar.gz" 2>/dev/null || true)"
+    if [ -f "${WORK}/prebuilt.tar.gz" ] && [ -s "${WORK}/prebuilt.tar.gz" ]; then
+      mkdir -p "${WORK}/prebuilt"
+      if tar -xzf "${WORK}/prebuilt.tar.gz" -C "${WORK}/prebuilt" 2>/dev/null && \
+         [ -f "${WORK}/prebuilt/appleseum-anisette" ] && \
+         [ -f "${WORK}/prebuilt/plumesign" ] && \
+         [ -f "${WORK}/prebuilt/plumesign.real" ]; then
+        cp "${WORK}/prebuilt/appleseum-anisette" "${WORK}/prebuilt/plumesign" "${WORK}/prebuilt/plumesign.real" "${OUT}/"
+        INSTALLED_VERSION="$(fetch_latest_release_tag)"
+        if [ -z "${INSTALLED_VERSION}" ] && [ -n "${EFFECTIVE_URL}" ]; then
+          INSTALLED_VERSION="$(printf '%s' "${EFFECTIVE_URL}" | sed -n 's#.*/releases/download/\([^/]*\)/.*#\1#p')"
+        fi
+        [ -z "${INSTALLED_VERSION}" ] && INSTALLED_VERSION="unknown"
+        echo "==> Using prebuilt macOS (${ARCH_NAME}) binaries from GitHub Releases (${INSTALLED_VERSION})."
+      fi
     fi
   fi
 
@@ -418,6 +481,7 @@ if [ "${NATIVE_MAC}" = "true" ]; then
     python3 apply-v4.py "${WORK}/plume"
     (cd "${WORK}/plume" && cargo build -p plumesign --release)
     cp "${WORK}/plume/target/release/plumesign" "${OUT}/plumesign.real"
+    INSTALLED_VERSION="source"
   fi
 
   echo "==> Installing into /Applications/atvloadly.app and ~/Library/LaunchAgents..."
@@ -432,6 +496,13 @@ if [ "${NATIVE_MAC}" = "true" ]; then
   if command -v codesign >/dev/null 2>&1; then
     codesign --force --sign - "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.real" "${HOME}/.local/bin/appleseum-anisette"
   fi
+
+  STATE_DIR="${HOME}/.local/share/avtloadly-patch"
+  CACHE_DIR="${STATE_DIR}/cache"
+  mkdir -p "${CACHE_DIR}"
+  printf '%s\n' "${INSTALLED_VERSION}" > "${STATE_DIR}/version"
+  shasum -a 256 "${APP_BIN_DIR}/plumesign" | awk '{print $1}' > "${STATE_DIR}/plumesign.sha256"
+  cp "${OUT}/appleseum-anisette" "${OUT}/plumesign" "${OUT}/plumesign.real" "${CACHE_DIR}/"
 
   BIND_HOST="0.0.0.0"
   [ "${EXPOSE_ANI}" = "false" ] && BIND_HOST="127.0.0.1"
@@ -449,17 +520,212 @@ if [ "${NATIVE_MAC}" = "true" ]; then
 EOF
   launchctl unload "${PLIST}" 2>/dev/null || true
   launchctl load "${PLIST}"
+
+  UPDATER_BIN="${HOME}/.local/bin/avtloadly-patch-updater"
+  UPDATER_PLIST="${HOME}/Library/LaunchAgents/com.appleseum.autoupdate.plist"
+  UPDATER_LOG="${HOME}/Library/Logs/avtloadly-patch-updater.log"
+  if [ "${AUTO_UPDATE}" = "true" ]; then
+    mkdir -p "${HOME}/Library/Logs"
+    cat > "${UPDATER_BIN}" <<'UPDATER_EOF'
+#!/bin/sh
+# Periodic auto-updater for native macOS avtloadly-patch installations.
+set -eu
+
+PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+export PATH
+
+APP_BIN_DIR="/Applications/atvloadly.app/Contents/Resources/bin"
+STATE_DIR="${HOME}/.local/share/avtloadly-patch"
+CACHE_DIR="${STATE_DIR}/cache"
+VERSION_FILE="${STATE_DIR}/version"
+SHA_FILE="${STATE_DIR}/plumesign.sha256"
+LOCAL_BIN="${HOME}/.local/bin"
+ANISETTE_PLIST="${HOME}/Library/LaunchAgents/com.appleseum.anisette.plist"
+LOG_FILE="${HOME}/Library/Logs/avtloadly-patch-updater.log"
+API_URL="${ATVLOADLY_PATCH_RELEASE_API:-https://api.github.com/repos/wiizzz786/avtloadly-patch/releases/latest}"
+RELEASE_DL_BASE="${ATVLOADLY_PATCH_RELEASE_DL_BASE:-https://github.com/wiizzz786/avtloadly-patch/releases/download}"
+
+mkdir -p "${HOME}/Library/Logs" "${STATE_DIR}" "${CACHE_DIR}" "${LOCAL_BIN}"
+
+# Keep updater log bounded to 256 KiB (truncate in place so launchd fd stays valid).
+if [ -f "${LOG_FILE}" ]; then
+  LOG_SIZE="$(wc -c < "${LOG_FILE}" 2>/dev/null | tr -d '[:space:]' || echo 0)"
+  if [ "${LOG_SIZE:-0}" -gt 262144 ] 2>/dev/null; then
+    if tail -c 131072 "${LOG_FILE}" > "${LOG_FILE}.tmp" 2>/dev/null; then
+      cat "${LOG_FILE}.tmp" > "${LOG_FILE}" 2>/dev/null || true
+      rm -f "${LOG_FILE}.tmp"
+    fi
+  fi
+fi
+
+log() {
+  printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1"
+}
+
+install_app_bins() {
+  SRC_DIR="$1"
+  REPATCH_ORIG="$2"
+  [ -d "${APP_BIN_DIR}" ] || return 0
+  if [ ! -w "${APP_BIN_DIR}" ]; then
+    log "Warning: ${APP_BIN_DIR} is not writable; skipping app binary update."
+    return 1
+  fi
+  if [ "${REPATCH_ORIG}" = "true" ] && [ -f "${APP_BIN_DIR}/plumesign" ]; then
+    cp -f "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.orig" 2>/dev/null || true
+  elif [ ! -f "${APP_BIN_DIR}/plumesign.orig" ] && [ -f "${APP_BIN_DIR}/plumesign" ]; then
+    cp -n "${APP_BIN_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.orig" 2>/dev/null || true
+  fi
+  cp -f "${SRC_DIR}/plumesign.real" "${APP_BIN_DIR}/plumesign.real.new"
+  cp -f "${SRC_DIR}/plumesign" "${APP_BIN_DIR}/plumesign.new"
+  chmod +x "${APP_BIN_DIR}/plumesign.real.new" "${APP_BIN_DIR}/plumesign.new"
+  xattr -d com.apple.quarantine "${APP_BIN_DIR}/plumesign.real.new" "${APP_BIN_DIR}/plumesign.new" 2>/dev/null || true
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --force --sign - "${APP_BIN_DIR}/plumesign.real.new" "${APP_BIN_DIR}/plumesign.new" >/dev/null 2>&1 || true
+  fi
+  mv -f "${APP_BIN_DIR}/plumesign.real.new" "${APP_BIN_DIR}/plumesign.real"
+  mv -f "${APP_BIN_DIR}/plumesign.new" "${APP_BIN_DIR}/plumesign"
+  shasum -a 256 "${APP_BIN_DIR}/plumesign" | awk '{print $1}' > "${SHA_FILE}"
+  return 0
+}
+
+INSTALLED_VERSION=""
+if [ -f "${VERSION_FILE}" ]; then
+  INSTALLED_VERSION="$(cat "${VERSION_FILE}" 2>/dev/null | tr -d '\r\n')"
+fi
+
+NEEDS_REPATCH=false
+if [ -f "${APP_BIN_DIR}/plumesign" ] && [ -f "${SHA_FILE}" ]; then
+  EXPECTED_SHA="$(cat "${SHA_FILE}" 2>/dev/null | tr -d '[:space:]')"
+  ACTUAL_SHA="$(shasum -a 256 "${APP_BIN_DIR}/plumesign" 2>/dev/null | awk '{print $1}')"
+  if [ -n "${EXPECTED_SHA}" ] && [ -n "${ACTUAL_SHA}" ] && [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
+    NEEDS_REPATCH=true
+    log "Detected upstream atvloadly.app update (plumesign checksum changed)."
+  fi
+fi
+
+LATEST_TAG=""
+if command -v curl >/dev/null 2>&1; then
+  RELEASE_JSON="$(curl -fsSL --max-time 20 -H "Accept: application/vnd.github+json" -H "User-Agent: avtloadly-patch-updater" "${API_URL}" 2>/dev/null || true)"
+  if [ -n "${RELEASE_JSON}" ]; then
+    LATEST_TAG="$(printf '%s' "${RELEASE_JSON}" | tr '{},' '\n\n\n' | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  fi
+fi
+
+if [ -z "${LATEST_TAG}" ]; then
+  if [ "${NEEDS_REPATCH}" = "true" ] && [ -f "${CACHE_DIR}/plumesign" ] && [ -f "${CACHE_DIR}/plumesign.real" ]; then
+    log "GitHub API unreachable; re-patching atvloadly.app from local cache."
+    install_app_bins "${CACHE_DIR}" "true" || true
+  else
+    log "Unable to check latest release (network error or rate limit); will retry next interval."
+  fi
+  exit 0
+fi
+
+NEEDS_UPDATE=false
+if [ "${FORCE_UPDATE:-0}" = "1" ]; then
+  NEEDS_UPDATE=true
+elif [ "${LATEST_TAG}" != "${INSTALLED_VERSION}" ]; then
+  NEEDS_UPDATE=true
+fi
+
+if [ "${NEEDS_UPDATE}" = "false" ] && [ "${NEEDS_REPATCH}" = "false" ]; then
+  log "Up to date (${INSTALLED_VERSION})."
+  exit 0
+fi
+
+if [ "${NEEDS_UPDATE}" = "false" ] && [ "${NEEDS_REPATCH}" = "true" ] && [ -f "${CACHE_DIR}/plumesign" ] && [ -f "${CACHE_DIR}/plumesign.real" ]; then
+  if install_app_bins "${CACHE_DIR}" "true"; then
+    log "Re-patched /Applications/atvloadly.app from cache (${INSTALLED_VERSION})."
+  fi
+  exit 0
+fi
+
+ARCH_NAME="intel"
+[ "$(uname -m)" = "arm64" ] && ARCH_NAME="arm64"
+TARBALL_URL="${RELEASE_DL_BASE}/${LATEST_TAG}/native-macos-${ARCH_NAME}.tar.gz"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
+
+log "Downloading ${LATEST_TAG} (${ARCH_NAME})..."
+if ! curl -fsSL --max-time 120 -H "User-Agent: avtloadly-patch-updater" "${TARBALL_URL}" -o "${WORK}/prebuilt.tar.gz" 2>/dev/null; then
+  if [ "${NEEDS_REPATCH}" = "true" ] && [ -f "${CACHE_DIR}/plumesign" ] && [ -f "${CACHE_DIR}/plumesign.real" ]; then
+    log "Download failed; re-patching atvloadly.app from local cache."
+    install_app_bins "${CACHE_DIR}" "true" || true
+  else
+    log "Download failed for ${TARBALL_URL}; will retry next interval."
+  fi
+  exit 0
+fi
+
+mkdir -p "${WORK}/extract"
+if ! tar -xzf "${WORK}/prebuilt.tar.gz" -C "${WORK}/extract" 2>/dev/null; then
+  log "Failed to extract archive for ${LATEST_TAG}; will retry next interval."
+  exit 0
+fi
+
+if [ ! -f "${WORK}/extract/appleseum-anisette" ] || [ ! -f "${WORK}/extract/plumesign" ] || [ ! -f "${WORK}/extract/plumesign.real" ]; then
+  log "Archive for ${LATEST_TAG} is missing required binaries; aborting update."
+  exit 0
+fi
+
+cp -f "${WORK}/extract/appleseum-anisette" "${WORK}/extract/plumesign" "${WORK}/extract/plumesign.real" "${CACHE_DIR}/"
+
+install_app_bins "${WORK}/extract" "${NEEDS_REPATCH}" || true
+
+cp -f "${WORK}/extract/appleseum-anisette" "${LOCAL_BIN}/appleseum-anisette.new"
+chmod +x "${LOCAL_BIN}/appleseum-anisette.new"
+xattr -d com.apple.quarantine "${LOCAL_BIN}/appleseum-anisette.new" 2>/dev/null || true
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --sign - "${LOCAL_BIN}/appleseum-anisette.new" >/dev/null 2>&1 || true
+fi
+mv -f "${LOCAL_BIN}/appleseum-anisette.new" "${LOCAL_BIN}/appleseum-anisette"
+
+printf '%s\n' "${LATEST_TAG}" > "${VERSION_FILE}"
+
+if [ -f "${ANISETTE_PLIST}" ]; then
+  launchctl unload "${ANISETTE_PLIST}" 2>/dev/null || true
+  launchctl load "${ANISETTE_PLIST}" 2>/dev/null || true
+fi
+
+log "Updated avtloadly-patch to ${LATEST_TAG} and restarted com.appleseum.anisette."
+UPDATER_EOF
+    chmod +x "${UPDATER_BIN}"
+    cat > "${UPDATER_PLIST}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.appleseum.autoupdate</string>
+  <key>ProgramArguments</key><array><string>${UPDATER_BIN}</string></array>
+  <key>StartInterval</key><integer>21600</integer>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>${UPDATER_LOG}</string>
+  <key>StandardErrorPath</key><string>${UPDATER_LOG}</string>
+</dict></plist>
+EOF
+    launchctl unload "${UPDATER_PLIST}" 2>/dev/null || true
+    launchctl load "${UPDATER_PLIST}"
+  else
+    if [ -f "${UPDATER_PLIST}" ]; then
+      launchctl unload "${UPDATER_PLIST}" 2>/dev/null || true
+      rm -f "${UPDATER_PLIST}"
+    fi
+  fi
+
   echo ""
   echo "=================================================================="
   echo "  Done (native macOS)!"
+  echo "  Installed version: ${INSTALLED_VERSION}"
   echo "  Use this Anisette URL in atvloadly.app: http://127.0.0.1:${ANI_PORT}"
   if [ "${EXPOSE_ANI}" = "true" ]; then
     echo "  LAN Anisette URL (SideStore/other apps): http://${HOST_IP}:${ANI_PORT}"
   fi
-  echo "=================================================================="
-  if [ "${DOCTOR}" = "true" ]; then
-    run_native_doctor
+  if [ "${AUTO_UPDATE}" = "true" ]; then
+    echo "  Auto-updates: Enabled (every 6h via LaunchAgent; opt out: --no-auto-update)"
+  else
+    echo "  Auto-updates: Disabled (enable with ./setup.sh --native-mac)"
   fi
+  echo "=================================================================="
   exit 0
 fi
 
@@ -511,6 +777,7 @@ case "${PLATFORM}" in
     ;;
 esac
 
+MANAGED_KEYS="COMPOSE_FILE HOST_IP ATVLOADLY_PORT ANISETTE_PORT ANISETTE_HOST_PORT EXPOSE_ANISETTE ATVLOADLY_DATA_DIR"
 {
   echo "COMPOSE_FILE=${COMPOSE_FILE}"
   echo "HOST_IP=${HOST_IP}"
@@ -523,11 +790,17 @@ esac
   else
     echo "ATVLOADLY_DATA_DIR=\"./data\""
   fi
+  if [ -n "${AUTO_UPDATE_SCHEDULE:-}" ]; then
+    echo "AUTO_UPDATE_SCHEDULE=\"${AUTO_UPDATE_SCHEDULE}\""
+  fi
 } > .env.new
+if [ -n "${AUTO_UPDATE_SCHEDULE:-}" ]; then
+  MANAGED_KEYS="${MANAGED_KEYS} AUTO_UPDATE_SCHEDULE"
+fi
 if [ -f .env ]; then
-  # Keep extra keys the user added (ANISETTE_URL, PLUMESIGN_MAX_RETRIES, ...).
-  awk '
-    BEGIN { n = split("COMPOSE_FILE HOST_IP ATVLOADLY_PORT ANISETTE_PORT ANISETTE_HOST_PORT EXPOSE_ANISETTE ATVLOADLY_DATA_DIR", keys, " "); for (i = 1; i <= n; i++) managed[keys[i]] = 1 }
+  # Keep extra keys the user added (ANISETTE_URL, PLUMESIGN_MAX_RETRIES, AUTO_UPDATE_SCHEDULE, ...).
+  awk -v keylist="${MANAGED_KEYS}" '
+    BEGIN { n = split(keylist, keys, " "); for (i = 1; i <= n; i++) managed[keys[i]] = 1 }
     /^[[:space:]]*#/ { print; next }
     /^[[:space:]]*$/ { next }
     {
@@ -541,10 +814,25 @@ fi
 mv .env.new .env
 
 echo "==> Platform: ${PLATFORM} (${COMPOSE_FILE})"
+EFFECTIVE_AUTO_UPDATE="${AUTO_UPDATE}"
+if [ "${EFFECTIVE_AUTO_UPDATE}" = "true" ]; then
+  case "${PLATFORM}" in
+    linux|openwrt)
+      if [ ! -S /var/run/docker.sock ]; then
+        echo "Warning: /var/run/docker.sock not found — skipping Watchtower auto-updater."
+        EFFECTIVE_AUTO_UPDATE=false
+      fi
+      ;;
+  esac
+fi
+
 PROFILE_ARGS=""
-if [ "${AUTO_UPDATE}" = "true" ]; then
+if [ "${EFFECTIVE_AUTO_UPDATE}" = "true" ]; then
   PROFILE_ARGS="--profile auto-update"
-  echo "==> Auto-updates enabled (Watchtower label-scoped daily check)."
+  echo "==> Auto-updates enabled (Watchtower label-scoped check every 6 hours)."
+elif [ "${AUTO_UPDATE}" = "false" ]; then
+  echo "==> Auto-updates disabled (--no-auto-update)."
+  ${COMPOSE} -f "${COMPOSE_FILE}" --profile auto-update rm -sf watchtower >/dev/null 2>&1 || true
 fi
 if [ "${FORCE_BUILD}" = "true" ]; then
   echo "==> Building & starting avtloadly-patch + local Appleseum Anisette v3 server from source..."
@@ -552,7 +840,9 @@ if [ "${FORCE_BUILD}" = "true" ]; then
 else
   echo "==> Pulling prebuilt multi-arch image (falling back to local build if unavailable)..."
   if ${COMPOSE} -f "${COMPOSE_FILE}" ${PROFILE_ARGS} pull atvloadly; then
-    [ "${AUTO_UPDATE}" = "true" ] && ${COMPOSE} -f "${COMPOSE_FILE}" ${PROFILE_ARGS} pull watchtower || true
+    if [ "${EFFECTIVE_AUTO_UPDATE}" = "true" ]; then
+      ${COMPOSE} -f "${COMPOSE_FILE}" ${PROFILE_ARGS} pull watchtower || true
+    fi
     ${COMPOSE} -f "${COMPOSE_FILE}" ${PROFILE_ARGS} up -d --no-build --remove-orphans --force-recreate
   else
     echo "==> Prebuilt image unavailable — building locally from source..."
@@ -575,6 +865,11 @@ if [ "${EXPOSE_ANI}" = "true" ]; then
   echo "  (Inside container, auto-set to: http://127.0.0.1:${ANI_PORT})"
 else
   echo "  Anisette (private):     http://127.0.0.1:${ANI_PORT} (loopback only)"
+fi
+if [ "${EFFECTIVE_AUTO_UPDATE}" = "true" ]; then
+  echo "  Auto-updates:           Enabled (every 6h via Watchtower; opt out: --no-auto-update)"
+else
+  echo "  Auto-updates:           Disabled (enable with ./setup.sh --auto-update)"
 fi
 echo "=================================================================="
 echo "Tip: After clicking Login in avtloadly-patch, wait ~5-15s while the wrapper silently retries any initial -29004 responses."
