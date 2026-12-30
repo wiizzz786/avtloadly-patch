@@ -62,7 +62,7 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.check_upstream.outputs.changed == 'true'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Read updated upstream pins from Dockerfile
         if: steps.check_upstream.outputs.changed == 'true'
