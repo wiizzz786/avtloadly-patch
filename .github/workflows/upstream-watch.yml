@@ -241,7 +241,7 @@ jobs:
 
       - name: Open fallback PR when verification fails
         if: steps.check_upstream.outputs.changed == 'true' && steps.verify.outputs.passed != 'true' && inputs.dry_run != true && inputs.dry_run != 'true'
-        uses: peter-evans/create-pull-request@v6
+        uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ secrets.UPSTREAM_PR_TOKEN || secrets.GITHUB_TOKEN }}
           branch: chore/upstream-update
